@@ -90,7 +90,7 @@ final class AlbumMetadataRenderingTests: XCTestCase {
         }
 
         let controls: [NSSegmentedControl] = descendants(in: hosting).compactMap { $0 as? NSSegmentedControl }
-        let expectedPrimaryCount = model.settings.ai.enabled ? 3 : 2
+        let expectedPrimaryCount = model.settings.ai.enabled ? 4 : 3
         let primary = try XCTUnwrap(controls.first { $0.segmentCount == expectedPrimaryCount && $0.label(forSegment: 0) == "Home" })
         let fullTitles = ContextMode.allCases.map(\.title)
         let secondary = try XCTUnwrap(controls.first { $0.segmentCount == fullTitles.count && $0.label(forSegment: 0) == "Context" })

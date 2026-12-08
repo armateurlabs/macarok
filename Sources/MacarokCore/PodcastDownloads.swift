@@ -42,6 +42,7 @@ public actor PodcastDownloadStore {
     }
 
     public func download(track: TrackRecord, transport: SourceTransport,
+                         remoteURL: URL? = nil, preferredExtension: String? = nil,
                          progress: (@Sendable (Int64, Int64?) -> Void)? = nil) async throws -> PodcastDownload {
         try load()
         let key = Self.key(sourceID: track.sourceID, trackID: track.id)
@@ -49,7 +50,7 @@ public actor PodcastDownloadStore {
         records[key] = nil
         guard activeKeys.insert(key).inserted else { throw PodcastDownloadError.alreadyDownloading }
         defer { activeKeys.remove(key) }
-        guard let remote = track.url, ["http", "https"].contains(remote.scheme?.lowercased() ?? "") else {
+        guard let remote = remoteURL ?? track.url, ["http", "https"].contains(remote.scheme?.lowercased() ?? "") else {
             throw SourceNetworkError.invalidURL
         }
         let partial = directory.appendingPathComponent(".\(UUID().uuidString).partial")
@@ -58,8 +59,9 @@ public actor PodcastDownloadStore {
         try Task.checkCancellation()
         let size = try partial.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0 else { throw SourceNetworkError.invalidResponse }
-        let allowed = Set(["mp3", "m4a", "m4b", "mp4", "aac", "ogg", "opus", "flac", "wav", "aiff", "aif"])
-        let suffix = remote.pathExtension.lowercased()
+        let allowed = Set(["mp3", "m4a", "m4b", "mp4", "aac", "ogg", "opus", "flac", "wav", "aiff", "aif", "wv", "alac"])
+        let preferred = preferredExtension?.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased() ?? ""
+        let suffix = allowed.contains(preferred) ? preferred : remote.pathExtension.lowercased()
         let name = "\(key).\(allowed.contains(suffix) ? suffix : "audio")"
         let destination = directory.appendingPathComponent(name)
         // A cancelled or failed transfer never replaces a previously completed episode.

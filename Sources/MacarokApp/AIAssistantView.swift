@@ -102,7 +102,7 @@ struct AIAssistantView: View {
                             HStack(spacing: 4) {
                                 Text(thread.provider.shortTitle)
                                 Text("·")
-                                Text(thread.updatedAt, style: .relative)
+                                Text(Self.formatThreadTimestamp(thread.updatedAt))
                             }
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
@@ -149,6 +149,17 @@ struct AIAssistantView: View {
             .padding(.vertical, 6)
             .background(.bar)
         }
+    }
+
+    private static func formatThreadTimestamp(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        if calendar.isDateInYesterday(date) {
+            return "Yesterday"
+        }
+        return date.formatted(date: .abbreviated, time: .omitted)
     }
 
     // MARK: - Column 2: Discussion
@@ -1529,7 +1540,7 @@ private struct AIRoutinesPopover: View {
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                     if let last = routine.lastRunAt {
-                                        Text("Last run: \(last, style: .relative) ago (\(routine.lastStatus ?? "ok"))")
+                                        Text("Last run: \(last.formatted(date: .abbreviated, time: .shortened)) (\(routine.lastStatus ?? "ok"))")
                                             .font(.caption2)
                                             .foregroundStyle(.tertiary)
                                     }

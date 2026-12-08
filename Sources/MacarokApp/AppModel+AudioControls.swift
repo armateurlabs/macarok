@@ -282,4 +282,19 @@ extension AppModel {
             self?.player.volume = target
         }
     }
+
+    func adjustVolume(by delta: Double) {
+        let updated = min(1.0, max(0.0, settings.volume + delta))
+        if updated > 0.001 { volumeBeforeMute = updated }
+        settings.volume = updated
+    }
+
+    func toggleMute() {
+        if settings.volume > 0.001 {
+            volumeBeforeMute = settings.volume
+            settings.volume = 0
+        } else {
+            settings.volume = max(0.15, min(1.0, volumeBeforeMute))
+        }
+    }
 }

@@ -40,7 +40,11 @@ struct MacarokCommands: Commands {
             Button("Previous Chapter") { model.seekChapter(forward: false) }.disabled(!model.canSeekChapters)
             Button("Next Chapter") { model.seekChapter(forward: true) }.disabled(!model.canSeekChapters)
             Divider()
-            Button("Shuffle Selected Library") { model.shuffle(model.displayedTracks) }.disabled(model.tracks.isEmpty)
+            Button("Volume Up") { model.adjustVolume(by: 0.08) }.keyboardShortcut(model.menuShortcut("volumeUp"))
+            Button("Volume Down") { model.adjustVolume(by: -0.08) }.keyboardShortcut(model.menuShortcut("volumeDown"))
+            Button(model.settings.volume <= 0.001 ? "Unmute" : "Mute") { model.toggleMute() }.keyboardShortcut(model.menuShortcut("muteToggle"))
+            Divider()
+            Button("Shuffle Selected Library") { model.shuffle(model.displayedTracks) }.keyboardShortcut(model.menuShortcut("shuffleLibrary")).disabled(model.tracks.isEmpty)
             Picker("Repeat", selection: $model.settings.repeatMode) {
                 Text("None").tag(RepeatMode.none)
                 Text("Playlist").tag(RepeatMode.playlist)
@@ -49,7 +53,7 @@ struct MacarokCommands: Commands {
             Toggle("Stop After Current Track", isOn: Binding(
                 get: { model.currentQueueID != nil && model.stopAfterQueueID == model.currentQueueID },
                 set: { _ in model.toggleStopAfterCurrentTrack() }
-            )).disabled(model.currentQueueID == nil)
+            )).keyboardShortcut(model.menuShortcut("stopAfterCurrent")).disabled(model.currentQueueID == nil)
             Menu("Playback Speed") {
                 ForEach(AppModel.playbackSpeedPresets, id: \.self) { rate in
                     Button {
@@ -74,7 +78,7 @@ struct MacarokCommands: Commands {
                 Button("End of Current Album") { model.setSleepTimer(.endOfAlbum) }
             }
             Divider()
-            Button("Equalizer…") { model.showsEqualizer = true }
+            Button("Equalizer…") { model.showsEqualizer = true }.keyboardShortcut(model.menuShortcut("toggleEqualizer"))
             Picker("ReplayGain", selection: $model.settings.replayGainMode) {
                 ForEach(ReplayGainMode.allCases) { Text($0.title).tag($0) }
             }
@@ -104,13 +108,13 @@ struct MacarokCommands: Commands {
                 Button("Refresh Devices") { model.refreshAudioOutputDevices() }
             }
             Divider()
-            Button("Clear Active Playlist", action: model.clearQueue).disabled(model.queue.isEmpty)
+            Button("Clear Active Playlist", action: model.clearQueue).keyboardShortcut(model.menuShortcut("clearPlaylist")).disabled(model.queue.isEmpty)
         }
         CommandMenu("Library") {
             Button("Search Library") { NotificationCenter.default.post(name: .macarokFocusSearch, object: nil) }.keyboardShortcut(model.menuShortcut("search"))
             Button("Show Current Track", action: model.showCurrentTrack).keyboardShortcut(model.menuShortcut("showCurrentTrack"))
             Button(model.isStoppingRefresh ? "Stopping Refresh…" : model.isRefreshing ? "Stop Refresh" : model.isAllSources ? "Refresh All Sources" : "Refresh Source", action: model.toggleRefresh)
-                .keyboardShortcut("r").disabled(model.sources.isEmpty || model.isStoppingRefresh)
+                .keyboardShortcut(model.menuShortcut("refreshSource")).disabled(model.sources.isEmpty || model.isStoppingRefresh)
             ServerScanMenuItems(model: model)
             Divider()
             Button("Home") { model.selectLibraryView(.home) }.keyboardShortcut("1")
@@ -148,24 +152,57 @@ struct MacarokCommands: Commands {
             }
         }
         CommandMenu("View") {
+            Button("Command Palette…") { model.showsCommandPalette.toggle() }
+                .keyboardShortcut(model.menuShortcut("commandPalette"))
+            Button(model.miniPlayer.isVisible ? "Hide Floating Mini-Player" : "Show Floating Mini-Player") {
+                model.miniPlayer.toggle(model: model)
+            }
+            .keyboardShortcut(model.menuShortcut("toggleMiniPlayer"))
+            Divider()
             Button(model.settings.showLibraryPanel ? "Hide Library" : "Show Library") {
                 model.settings.showLibraryPanel.toggle()
             }
-            .keyboardShortcut("1", modifiers: [.command, .option])
+            .keyboardShortcut(model.menuShortcut("toggleLibraryPanel"))
             if model.settings.ai.enabled {
                 Button(model.settings.showAIChatListPanel ? "Hide AI Conversations" : "Show AI Conversations") {
                     model.settings.showAIChatListPanel.toggle()
                 }
-                .keyboardShortcut("2", modifiers: [.command, .option])
+                .keyboardShortcut(model.menuShortcut("toggleAIChatPanel"))
             }
             Button(model.settings.showPlaylistPanel ? "Hide Active Playlist" : "Show Active Playlist") {
                 model.settings.showPlaylistPanel.toggle()
             }
-            .keyboardShortcut("3", modifiers: [.command, .option])
+            .keyboardShortcut(model.menuShortcut("togglePlaylistPanel"))
+            Divider()
+            Button("Home") { model.selectCenterPage(.home) }
+                .keyboardShortcut(model.menuShortcut("showHome"))
+            Button("Playing") { model.selectCenterPage(.playing) }
+                .keyboardShortcut(model.menuShortcut("showPlaying"))
             if model.settings.ai.enabled {
-                Divider()
                 Button("AI Assistant") { model.showAIAssistant() }
                     .keyboardShortcut(model.menuShortcut("showAIAssistant"))
+            }
+            Button("Visualizations") { model.selectCenterPage(.visualizations) }
+                .keyboardShortcut(model.menuShortcut("showVisualizations"))
+            Divider()
+            Menu("Visualizations") {
+                Button("Previous Preset") { model.visualizer.selectPreviousPreset(on: model, scope: .all) }
+                    .keyboardShortcut(model.menuShortcut("visualizerPreviousPreset"))
+                Button("Next Preset") { model.visualizer.selectNextPreset(on: model, scope: .all) }
+                    .keyboardShortcut(model.menuShortcut("visualizerNextPreset"))
+                Button("Random Preset") { model.visualizer.selectRandomPreset(on: model) }
+                    .keyboardShortcut(model.menuShortcut("visualizerRandomPreset"))
+                Divider()
+                Button("Favorite Current Preset") {
+                    model.visualizer.toggleFavorite(model.settings.visualizer.selectedPresetID, on: model)
+                }
+                .keyboardShortcut(model.menuShortcut("visualizerToggleFavorite"))
+                Toggle("Auto-Cycle Presets", isOn: $model.settings.visualizer.autoCycleEnabled)
+                    .keyboardShortcut(model.menuShortcut("visualizerToggleAutoCycle"))
+                Button(model.visualizer.isPoppedOut ? "Close Pop-Out Window" : "Pop-Out Window") {
+                    model.visualizer.togglePopoutWindow(model: model)
+                }
+                .keyboardShortcut(model.menuShortcut("visualizerTogglePopout"))
             }
         }
         CommandGroup(replacing: .help) {
@@ -184,16 +221,7 @@ struct MacarokCommands: Commands {
 extension AppModel {
     func localShortcut(_ name: String) -> KeyboardShortcuts.Shortcut? {
         if let data = settings.localShortcuts[name] { return (try? JSONDecoder().decode(KeyboardShortcuts.Shortcut?.self, from: data)) ?? nil }
-        switch name {
-        case "playPause": return .init(.space)
-        case "previousTrack": return .init(.leftArrow, modifiers: .command)
-        case "nextTrack": return .init(.rightArrow, modifiers: .command)
-        case "addToPlaylist": return .init(.return, modifiers: .command)
-        case "search": return .init(.f, modifiers: .command)
-        case "showCurrentTrack": return .init(.l, modifiers: .command)
-        case "showAIAssistant": return .init(.a, modifiers: [.command, .shift])
-        default: return nil
-        }
+        return LocalShortcutAction(rawValue: name)?.defaultShortcut
     }
 
     func menuShortcut(_ name: String) -> KeyboardShortcut? {
@@ -202,15 +230,41 @@ extension AppModel {
     }
 
     func performLocalShortcut(_ name: String) {
-        switch name {
-        case "playPause": togglePlayback()
-        case "previousTrack": previous()
-        case "nextTrack": advance()
-        case "addToPlaylist": if let track = selectedTrack { add([track]) }
-        case "search": NotificationCenter.default.post(name: .macarokFocusSearch, object: nil)
-        case "showCurrentTrack": showCurrentTrack()
-        case "showAIAssistant": showAIAssistant()
-        default: break
+        guard let action = LocalShortcutAction(rawValue: name) else { return }
+        switch action {
+        case .playPause: togglePlayback()
+        case .previousTrack: previous()
+        case .nextTrack: advance()
+        case .volumeUp: adjustVolume(by: 0.08)
+        case .volumeDown: adjustVolume(by: -0.08)
+        case .muteToggle: toggleMute()
+        case .cycleRepeat: cycleRepeat()
+        case .shuffleLibrary: if !tracks.isEmpty { shuffle(displayedTracks) }
+        case .stopAfterCurrent: if currentQueueID != nil { toggleStopAfterCurrentTrack() }
+        case .toggleEqualizer: showsEqualizer.toggle()
+
+        case .commandPalette: showsCommandPalette.toggle()
+        case .toggleMiniPlayer: miniPlayer.toggle(model: self)
+        case .showHome: selectCenterPage(.home)
+        case .showPlaying: selectCenterPage(.playing)
+        case .showAIAssistant: showAIAssistant()
+        case .showVisualizations: selectCenterPage(.visualizations)
+        case .toggleLibraryPanel: settings.showLibraryPanel.toggle()
+        case .toggleAIChatPanel: if settings.ai.enabled { settings.showAIChatListPanel.toggle() }
+        case .togglePlaylistPanel: settings.showPlaylistPanel.toggle()
+
+        case .search: NotificationCenter.default.post(name: .macarokFocusSearch, object: nil)
+        case .showCurrentTrack: showCurrentTrack()
+        case .addToPlaylist: if let track = selectedTrack { add([track]) }
+        case .refreshSource: if !sources.isEmpty && !isStoppingRefresh { toggleRefresh() }
+        case .clearPlaylist: if !queue.isEmpty { clearQueue() }
+
+        case .visualizerPreviousPreset: visualizer.selectPreviousPreset(on: self, scope: .all)
+        case .visualizerNextPreset: visualizer.selectNextPreset(on: self, scope: .all)
+        case .visualizerRandomPreset: visualizer.selectRandomPreset(on: self)
+        case .visualizerToggleFavorite: visualizer.toggleFavorite(settings.visualizer.selectedPresetID, on: self)
+        case .visualizerToggleAutoCycle: settings.visualizer.autoCycleEnabled.toggle()
+        case .visualizerTogglePopout: visualizer.togglePopoutWindow(model: self)
         }
     }
 }

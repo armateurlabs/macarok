@@ -77,7 +77,7 @@ extension AppModel {
 
     func showPlayingForPlaybackStart(origin: PlaybackStartOrigin) {
         if playingAutoSwitchPolicy.acceptStart(mode: settings.playingAutoSwitchMode,
-                                               origin: origin, editing: isEditingContext || centerPage == .ai) {
+                                               origin: origin, editing: isEditingContext || centerPage == .ai || centerPage == .visualizations) {
             centerPage = .playing
         }
     }
@@ -87,6 +87,7 @@ extension AppModel {
             switch contextPage {
             case .home: return .home
             case .ai: return settings.ai.enabled ? .ai : .playing
+            case .visualizations: return .visualizations
             default: return .playing
             }
         }
@@ -99,11 +100,13 @@ extension AppModel {
                     contextPage = .ai
                     aiAssistant.activateIfNeeded(configuration: settings.ai)
                 } else {
-                    if contextPage == .home || contextPage == .ai { contextPage = .track }
+                    if contextPage == .home || contextPage == .ai || contextPage == .visualizations { contextPage = .track }
                     followPlaybackContext()
                 }
+            case .visualizations:
+                contextPage = .visualizations
             case .playing:
-                if contextPage == .home || contextPage == .ai { contextPage = .track }
+                if contextPage == .home || contextPage == .ai || contextPage == .visualizations { contextPage = .track }
                 followPlaybackContext()
             }
         }

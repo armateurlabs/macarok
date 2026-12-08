@@ -414,6 +414,10 @@ public struct OpenSubsonicClient: Sendable {
         try endpointURL("stream", parameters: ["id": songID, "format": "raw", "maxBitRate": "0"])
     }
 
+    public func downloadURL(songID: String) throws -> URL {
+        try endpointURL("download", parameters: ["id": songID])
+    }
+
     public func coverArtURL(id: String, size: Int? = nil) throws -> URL {
         var parameters = ["id": id]
         if let size { parameters["size"] = String(size) }

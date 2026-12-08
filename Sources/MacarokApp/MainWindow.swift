@@ -54,6 +54,18 @@ struct MainWindow: View {
             }
             ToolbarItem(placement: .principal) { Text("Macarok").font(.headline) }
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    model.showsCommandPalette.toggle()
+                } label: {
+                    Image(systemName: "command")
+                }
+                .help("Command Palette (⌘K)")
+                Button {
+                    model.miniPlayer.toggle(model: model)
+                } label: {
+                    Image(systemName: model.miniPlayer.isVisible ? "pip.fill" : "pip")
+                }
+                .help(model.miniPlayer.isVisible ? "Hide Floating Mini-Player (⌘⇧M)" : "Show Floating Mini-Player (⌘⇧M)")
                 let isDark = model.settings.appearance.isEffectivelyDark(systemColorScheme: colorScheme)
                 Button {
                     model.settings.appearance = model.settings.appearance.toggled(systemColorScheme: colorScheme)
@@ -83,6 +95,13 @@ struct MainWindow: View {
             if let prompt = model.certificatePrompts.first { CertificateSheet(prompt: prompt, answer: model.answerCertificate) }
         }
         .alert(item: $model.message) { Alert(title: Text($0.title), message: Text($0.detail), dismissButton: .default(Text("OK"))) }
+        .overlay {
+            if model.showsCommandPalette {
+                CommandPaletteOverlay(model: model)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.14), value: model.showsCommandPalette)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             for provider in providers { _ = provider.loadObject(ofClass: URL.self) { url, _ in if let url { Task { @MainActor in model.openURL(url) } } } }
             return !providers.isEmpty

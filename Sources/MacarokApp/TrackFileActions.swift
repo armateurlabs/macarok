@@ -10,13 +10,18 @@ struct TrackFileActions: View {
             let key = PodcastDownloadsController.key(track)
             Divider()
             if let download = controller.downloads[key] {
-                Button("Reveal in Finder", systemImage: "folder") { controller.reveal(download) }
-                Button("Remove Download", systemImage: "trash") { controller.remove(download) }
+                Button("Reveal Offline Copy in Finder", systemImage: "folder") { controller.reveal(download) }
+                Button("Remove Offline Copy", systemImage: "trash") { controller.remove(download) }
                     .disabled(!controller.canRemove(download))
             } else if controller.isDownloading(track) {
                 Button("Cancel Download", systemImage: "xmark.circle") { controller.cancel(track) }
             } else {
                 Button(model.downloadActionTitle(track), systemImage: "arrow.down.circle") { controller.download(track) }
+            }
+            if model.isOpenSubsonicTrack(track) {
+                Button("Save Copy / Export File…", systemImage: "square.and.arrow.down") {
+                    controller.exportTrack(track)
+                }
             }
         } else if let url = track.url, url.isFileURL {
             Divider()
@@ -44,6 +49,11 @@ struct PodcastEpisodeActions: View {
                     Button("Cancel") { controller.cancel(track) }
                 } else {
                     Button(model.downloadActionTitle(track), systemImage: "arrow.down.circle") { controller.download(track) }
+                }
+                if model.isOpenSubsonicTrack(track) {
+                    Button("Save Copy…", systemImage: "square.and.arrow.down") {
+                        controller.exportTrack(track)
+                    }
                 }
                 Spacer(minLength: 0)
             }.font(.system(size: 11)).controlSize(.small).padding(.vertical, 6)

@@ -86,9 +86,22 @@ final class AppModel {
                     if centerPage == .ai { centerPage = .playing }
                 }
             }
+            if oldValue.lanRemoteEnabled != settings.lanRemoteEnabled || oldValue.lanRemotePort != settings.lanRemotePort {
+                if registerSystemControls { lanRemote.sync(with: self) }
+            }
+            if oldValue.language != settings.language {
+                L10n.apply(settings.language, persistAppleLanguages: registerSystemControls)
+            }
+            if oldValue.miniPlayerAlwaysOnTop != settings.miniPlayerAlwaysOnTop {
+                miniPlayer.updateWindowLevel(alwaysOnTop: settings.miniPlayerAlwaysOnTop)
+            }
         }
     }
     let aiAssistant = AIAssistantController()
+    let visualizer = VisualizerController()
+    let miniPlayer = MiniPlayerWindowController()
+    let lanRemote = LANRemoteServer()
+    var showsCommandPalette = false
     var showsEqualizer = false
     var showsSmartPlaylists = false
     var showsOpenSubsonicSync = false
@@ -108,6 +121,7 @@ final class AppModel {
     var sleepTimerRemaining: TimeInterval?
     @ObservationIgnored var sleepTimerTask: Task<Void, Never>?
     @ObservationIgnored var voiceDuckingTask: Task<Void, Never>?
+    @ObservationIgnored var volumeBeforeMute: Double = 0.75
     var isVoiceDucked = false
     var sources: [SourceRecord] = [] {
         didSet {
@@ -293,6 +307,7 @@ final class AppModel {
     @ObservationIgnored private let savesLibrarySelection: Bool
     @ObservationIgnored private var sourceRevision = 0
     @ObservationIgnored let lyricsResolver = LyricsResolver()
+    var lyricsRevision = 0
     @ObservationIgnored private let backgroundWorker = LibraryBackgroundWorker()
     @ObservationIgnored private var libraryReloadState: LibraryReloadState?
     @ObservationIgnored private var searchRequestID = UUID()
@@ -366,6 +381,7 @@ final class AppModel {
             return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         }
         if let preferences { settings = preferences }
+        L10n.apply(settings.language, persistAppleLanguages: false)
         similarity.model = self
     }
 
@@ -373,7 +389,7 @@ final class AppModel {
     var isAllSources: Bool { libraryScope == .all }
     /// Playlist source badges appear only when browsing All Sources and the user has not hidden them.
     var playlistShowsSources: Bool { isAllSources && settings.playlistShowsSources }
-    var scopeTitle: String { isAllSources ? "All Sources" : libraryScope == .podcasts ? "Podcasts" : selectedSource?.name ?? "Your Library" }
+    var scopeTitle: String { isAllSources ? L10n.tr("All Sources") : libraryScope == .podcasts ? L10n.tr("Podcasts") : selectedSource?.name ?? L10n.tr("Your Library") }
     func sourceName(for sourceID: String) -> String { sourcesByID[sourceID]?.name ?? "Unavailable source" }
     func scopeIncludes(sourceID: String) -> Bool { libraryScope?.includes(sourceID: sourceID, kind: sourcesByID[sourceID]?.kind) == true }
     private func persistLibraryScope() {
@@ -457,13 +473,19 @@ final class AppModel {
     var currentTrack: TrackRecord? { currentIndex.flatMap { queue.indices.contains($0) ? queue[$0].track : nil } }
     var currentIsPodcast: Bool { currentTrack.map { sourcesByID[$0.sourceID]?.kind.isPodcast == true } == true }
     func downloadActionTitle(_ track: TrackRecord) -> String {
-        sourcesByID[track.sourceID]?.kind.isPodcast == true ? "Download Episode" : "Download Chapter"
+        guard let source = sourcesByID[track.sourceID] else { return L10n.tr("Download for Offline") }
+        if source.kind.isPodcast { return L10n.tr("Download Episode") }
+        if source.kind == .openSubsonic { return L10n.tr("Download for Offline") }
+        return L10n.tr("Download Chapter")
     }
     var isArchiveSource: Bool { selectedSource?.kind == .internetArchive }
-    /// Podcast episodes and LibriVox chapters can be kept as explicit local downloads.
+    /// Podcast episodes, LibriVox chapters, and OpenSubsonic/Navidrome tracks can be kept as explicit local downloads.
     func supportsDownloads(_ track: TrackRecord) -> Bool {
         guard let source = sourcesByID[track.sourceID] else { return false }
-        return source.kind.isPodcast || source.archiveCollection == .librivox
+        return source.kind.isPodcast || source.archiveCollection == .librivox || (source.kind == .openSubsonic && track.remoteID != nil)
+    }
+    func isOpenSubsonicTrack(_ track: TrackRecord) -> Bool {
+        sourcesByID[track.sourceID]?.kind == .openSubsonic && track.remoteID != nil
     }
     var selectedTrack: TrackRecord? { selectedTrackID.flatMap { id in catalog.tracksByID[id] ?? queue.first { $0.track.id == id }?.track } ?? currentTrack }
     var selectedAlbum: AlbumRecord? {
@@ -532,6 +554,9 @@ final class AppModel {
             await reloadSmartPlaylists()
             if settings.ai.enabled {
                 aiAssistant.activateIfNeeded(configuration: settings.ai, model: self)
+            }
+            if registerSystemControls && settings.lanRemoteEnabled {
+                lanRemote.sync(with: self)
             }
             if registerSystemControls && !settings.hasCompletedOnboarding {
                 showsOnboarding = true
@@ -838,7 +863,7 @@ final class AppModel {
     /// The inspected library item; the library list highlights it natively.
     var librarySelection: LibraryItemID? {
         switch contextPage {
-        case .home, .ai: nil
+        case .home, .ai, .visualizations: nil
         case .track: selectedTrackID.map(LibraryItemID.track)
         case .album: selectedAlbumID.flatMap { id in (selectedAlbumSourceID ?? sourceID).map { .album(StableID.make($0, "album", id)) } }
         case .artist: selectedArtist.map { .artist(LibraryArtistGroup.normalizedName($0)) }
@@ -1109,7 +1134,7 @@ final class AppModel {
             let prepared = try await playbackPreparation.prepare(source: source, track: track)
             return PreparedQueuePlayback(url: prepared.url, renewedSource: prepared.renewedSource)
         }
-        if source.kind.isPodcast || source.archiveCollection == .librivox, let downloaded = podcastDownloads?.localURL(for: track),
+        if supportsDownloads(track), let downloaded = podcastDownloads?.localURL(for: track),
            await Task.detached(priority: .utility, operation: { FileManager.default.isReadableFile(atPath: downloaded.path) }).value {
             try Task.checkCancellation()
             return PreparedQueuePlayback(url: downloaded)
@@ -2335,6 +2360,9 @@ final class AppModel {
         KeyboardShortcuts.onKeyUp(for: .playPause) { [weak self] in self?.togglePlayback() }
         KeyboardShortcuts.onKeyUp(for: .nextTrack) { [weak self] in self?.advance() }
         KeyboardShortcuts.onKeyUp(for: .previousTrack) { [weak self] in self?.previous() }
+        KeyboardShortcuts.onKeyUp(for: .volumeUp) { [weak self] in self?.adjustVolume(by: 0.08) }
+        KeyboardShortcuts.onKeyUp(for: .volumeDown) { [weak self] in self?.adjustVolume(by: -0.08) }
+        KeyboardShortcuts.onKeyUp(for: .muteToggle) { [weak self] in self?.toggleMute() }
         KeyboardShortcuts.onKeyUp(for: .showMacarok) { [weak self] in self?.showMainWindow() }
         KeyboardShortcuts.onKeyUp(for: .showAIAssistant) { [weak self] in
             guard let self, self.settings.ai.enabled else { return }
@@ -2346,6 +2374,14 @@ final class AppModel {
             self.showMainWindow()
             self.selectCenterPage(.ai)
             self.aiAssistant.toggleVoiceRecording(model: self)
+        }
+        KeyboardShortcuts.onKeyUp(for: .visualizerNextPreset) { [weak self] in
+            guard let self else { return }
+            self.visualizer.selectNextPreset(on: self, scope: .all)
+        }
+        KeyboardShortcuts.onKeyUp(for: .visualizerRandomPreset) { [weak self] in
+            guard let self else { return }
+            self.visualizer.selectRandomPreset(on: self)
         }
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp], handler: { [weak self] event in
             guard let self else { return event }
@@ -2365,13 +2401,19 @@ final class AppModel {
                 self.seekWithArrow(keyCode: event.keyCode, isRepeat: event.isARepeat)
                 return nil
             }
-            guard !event.isARepeat, NSApp.keyWindow === self.mainPlayerWindow,
+            let isMainOrVisWindow = NSApp.keyWindow === self.mainPlayerWindow
+                || (self.visualizer.activePopoutWindow != nil && NSApp.keyWindow === self.visualizer.activePopoutWindow)
+            guard !event.isARepeat, isMainOrVisWindow,
                   NSApp.keyWindow?.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
-            let editing = NSApp.keyWindow?.firstResponder is NSTextView || PlaybackArrowKeys.webView(for: NSApp.keyWindow?.firstResponder) != nil
+            let editing = NSApp.keyWindow?.firstResponder is NSTextView
+                || (NSApp.keyWindow === self.mainPlayerWindow && PlaybackArrowKeys.webView(for: NSApp.keyWindow?.firstResponder) != nil)
             if !editing, let shortcut = KeyboardShortcuts.Shortcut(event: event) {
-                for name in ["playPause", "previousTrack", "nextTrack", "addToPlaylist", "search", "showCurrentTrack", "showAIAssistant"] where self.localShortcut(name) == shortcut {
-                    self.performLocalShortcut(name)
-                    return nil
+                for action in LocalShortcutAction.allCases {
+                    if action.requiresAI && !self.settings.ai.enabled { continue }
+                    if self.localShortcut(action.key) == shortcut {
+                        self.performLocalShortcut(action.key)
+                        return nil
+                    }
                 }
             }
             return event
@@ -2390,6 +2432,84 @@ final class AppModel {
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [MPMediaItemPropertyTitle: track.title, MPMediaItemPropertyArtist: track.artist, MPMediaItemPropertyAlbumTitle: track.album, MPMediaItemPropertyPlaybackDuration: displayedPlaybackDuration, MPNowPlayingInfoPropertyElapsedPlaybackTime: displayedPlaybackPosition, MPNowPlayingInfoPropertyPlaybackRate: playbackState == .playing ? 1.0 : 0.0]
         MPNowPlayingInfoCenter.default().playbackState = playbackState == .playing ? .playing : playbackState == .paused ? .paused : .stopped
+    }
+
+    // MARK: - Shared Lyrics Persistence & Translation Helpers
+
+    func notifyLyricsUpdated() {
+        lyricsRevision &+= 1
+    }
+
+    func resolveLibraryLyrics(for track: TrackRecord, allowNetwork: Bool = true) async throws -> LyricsLookupResult {
+        guard let store else { throw AppFailure.missingSource }
+        let source = sources.first { $0.id == track.sourceID }
+        let query = LyricsLookupQuery(track: track)
+
+        // Manual overrides saved in Macarok always win immediately.
+        if let cached = try await performLibraryWork({ try $0.cachedLyrics(for: query) }), cached.isManual {
+            return cached.result
+        }
+
+        if let source, source.kind == .local {
+            _ = await accessFolder(source)
+            let localWork = Task.detached(priority: .utility) { try LyricsFileService.read(track: track) }
+            if let doc = try? await localWork.value, doc.hasContent {
+                let result = LyricsLookupResult.from(doc)
+                try? await performLibraryWork { try $0.saveLyrics(result, for: query) }
+                return result
+            }
+        }
+
+        if let cached = try await performLibraryWork({ try $0.cachedLyrics(for: query) }), cached.result.document?.hasContent == true {
+            return cached.result
+        }
+
+        guard allowNetwork else { return .notFound }
+
+        return try await lyricsResolver.resolve(track: track, store: store, local: { _ in nil }, server: { value in
+            guard source?.kind == .openSubsonic, let source else { return nil }
+            let client = try await self.subsonicClient(source)
+            if let remoteID = value.remoteID,
+               let doc = try? await client.structuredLyrics(songID: remoteID).first(where: \.hasContent) {
+                return doc
+            }
+            if let text = try? await client.lyrics(artist: value.artist, title: value.title),
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return LRCParser.parse(text, source: .openSubsonic)
+            }
+            return nil
+        }, forceRefresh: false)
+    }
+
+    @discardableResult
+    func saveManualLyrics(_ text: String, for track: TrackRecord, writeToFiles: Bool = false) async throws -> LyricsDocument {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { throw LyricsError.invalidDocument("Enter lyrics or paste an LRC document.") }
+        guard cleaned.utf8.count <= 2 * 1_024 * 1_024 else { throw LyricsError.invalidDocument("The lyrics are larger than 2 MB.") }
+
+        let parsed = await Task.detached(priority: .utility) { LRCParser.parse(cleaned, source: .manual) }.value
+        guard parsed.hasContent else { throw LyricsError.invalidDocument("Enter lyrics before saving them.") }
+
+        let query = LyricsLookupQuery(track: track)
+        try await performLibraryWork { try $0.saveLyrics(.from(parsed), for: query, manual: true) }
+
+        if writeToFiles,
+           let source = sources.first(where: { $0.id == track.sourceID && $0.kind == .local }),
+           track.url?.isFileURL == true {
+            _ = await accessFolder(source)
+            let paths = try await Task.detached(priority: .utility) { try LyricsFileService.write(document: parsed, track: track) }.value
+            let written = paths + [track.url].compactMap { $0 }.filter(\.isFileURL)
+            await Task.detached(priority: .utility) { LocalFileChangeSuppression.shared.recordWrites(urls: written) }.value
+        }
+
+        notifyLyricsUpdated()
+        return parsed
+    }
+
+    func saveLyricsTranslation(_ translation: LyricsTranslationDocument, for track: TrackRecord) async throws {
+        let query = LyricsLookupQuery(track: track)
+        try await performLibraryWork { try $0.saveLyricsTranslation(translation, for: query) }
+        notifyLyricsUpdated()
     }
 }
 

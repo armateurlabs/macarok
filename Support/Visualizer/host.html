@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Macarok MilkDrop</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #000;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+  }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<script src="butterchurn.min.js"></script>
+<script src="butterchurnPresets.min.js"></script>
+<script src="butterchurnPresetsExtra.min.js"></script>
+<script src="butterchurnPresetsMD1.min.js"></script>
+<script>
+(function() {
+  const FFT_SIZE = 1024;
+  const monoBuf = new Uint8Array(FFT_SIZE);
+  const leftBuf = new Uint8Array(FFT_SIZE);
+  const rightBuf = new Uint8Array(FFT_SIZE);
+  monoBuf.fill(128);
+  leftBuf.fill(128);
+  rightBuf.fill(128);
+
+  let sensitivity = 1.0;
+  let running = true;
+  let visualizer = null;
+  let allPresets = {};
+  let presetNames = [];
+  let currentPresetName = null;
+  let pendingPreset = null;
+  let rafId = null;
+
+  // Lightweight mock AudioContext: Butterchurn's AudioProcessor creates 3 AnalyserNodes
+  // in exact order: mono, left, right, and calls getByteTimeDomainData() on each frame.
+  let analyserCount = 0;
+  function createMockAnalyser() {
+    const idx = analyserCount++;
+    const source = idx === 0 ? monoBuf : (idx === 1 ? leftBuf : rightBuf);
+    return {
+      smoothingTimeConstant: 0,
+      fftSize: FFT_SIZE,
+      connect: function() {},
+      disconnect: function() {},
+      getByteTimeDomainData: function(target) {
+        const len = Math.min(target.length, source.length);
+        for (let i = 0; i < len; i++) {
+          target[i] = source[i];
+        }
+      }
+    };
+  }
+
+  const mockAudioContext = {
+    sampleRate: 44100,
+    createDelay: function() { return { connect: function() {}, disconnect: function() {} }; },
+    createChannelSplitter: function() { return { connect: function() {}, disconnect: function() {} }; },
+    createAnalyser: createMockAnalyser
+  };
+
+  function postMessage(payload) {
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.macarokVisualizer) {
+        window.webkit.messageHandlers.macarokVisualizer.postMessage(payload);
+      }
+    } catch (_) {}
+  }
+
+  function collectPresets() {
+    const packs = [
+      window.butterchurnPresets,
+      window.butterchurnPresetsExtra,
+      window.butterchurnPresetsMD1
+    ];
+    for (const pack of packs) {
+      if (!pack) continue;
+      const getter = pack.getPresets || (pack.default && pack.default.getPresets);
+      if (typeof getter === "function") {
+        Object.assign(allPresets, getter());
+      }
+    }
+    presetNames = Object.keys(allPresets).sort((a, b) => a.localeCompare(b));
+  }
+
+  function resizeCanvas() {
+    const canvas = document.getElementById("canvas");
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(64, Math.floor(window.innerWidth * dpr));
+    const h = Math.max(64, Math.floor(window.innerHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      if (visualizer) {
+        visualizer.setRendererSize(w, h);
+      }
+    }
+  }
+
+  function renderLoop() {
+    if (running && visualizer) {
+      try {
+        visualizer.render();
+      } catch (e) {
+        postMessage({ type: "error", message: String(e) });
+      }
+    }
+    if (running) {
+      rafId = requestAnimationFrame(renderLoop);
+    }
+  }
+
+  function init() {
+    collectPresets();
+    const canvas = document.getElementById("canvas");
+    resizeCanvas();
+    const bc = (window.butterchurn && window.butterchurn.default) ? window.butterchurn.default : window.butterchurn;
+    if (!bc || typeof bc.createVisualizer !== "function") {
+      postMessage({ type: "error", message: "Butterchurn engine failed to load." });
+      return;
+    }
+    try {
+      visualizer = bc.createVisualizer(mockAudioContext, canvas, {
+        width: canvas.width,
+        height: canvas.height,
+        pixelRatio: 1,
+        textureRatio: 1
+      });
+    } catch (e) {
+      postMessage({ type: "error", message: "WebGL2 initialization failed: " + String(e) });
+      return;
+    }
+
+    if (pendingPreset && allPresets[pendingPreset.name]) {
+      visualizer.loadPreset(allPresets[pendingPreset.name], pendingPreset.blend);
+      currentPresetName = pendingPreset.name;
+      pendingPreset = null;
+    } else if (presetNames.length > 0) {
+      currentPresetName = presetNames[0];
+      visualizer.loadPreset(allPresets[currentPresetName], 0.0);
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(resizeCanvas).observe(document.body);
+    }
+
+    postMessage({ type: "ready", presets: presetNames, current: currentPresetName });
+    renderLoop();
+  }
+
+  function decodeBase64Into(b64, dst) {
+    const bin = atob(b64);
+    const n = bin.length;
+    if (n === 0) return;
+    // Upsample or copy into FFT_SIZE (1024) smoothly with sensitivity scaling around 128.
+    const gain = sensitivity;
+    if (n === dst.length) {
+      for (let i = 0; i < n; i++) {
+        const centered = (bin.charCodeAt(i) - 128) * gain;
+        const v = Math.round(128 + centered);
+        dst[i] = v < 0 ? 0 : (v > 255 ? 255 : v);
+      }
+    } else {
+      const ratio = n / dst.length;
+      for (let i = 0; i < dst.length; i++) {
+        const srcIdx = Math.min(n - 1, Math.floor(i * ratio));
+        const centered = (bin.charCodeAt(srcIdx) - 128) * gain;
+        const v = Math.round(128 + centered);
+        dst[i] = v < 0 ? 0 : (v > 255 ? 255 : v);
+      }
+    }
+  }
+
+  window.macarokVisualizer = {
+    setAudioFrame: function(b64Left, b64Right) {
+      decodeBase64Into(b64Left, leftBuf);
+      decodeBase64Into(b64Right, rightBuf);
+      for (let i = 0; i < FFT_SIZE; i++) {
+        monoBuf[i] = (leftBuf[i] + rightBuf[i]) >> 1;
+      }
+    },
+    loadPreset: function(name, blendSeconds) {
+      const blend = typeof blendSeconds === "number" ? Math.max(0, blendSeconds) : 2.5;
+      if (!visualizer) {
+        pendingPreset = { name: name, blend: blend };
+        return;
+      }
+      if (allPresets[name]) {
+        currentPresetName = name;
+        visualizer.loadPreset(allPresets[name], blend);
+      }
+    },
+    launchSongTitle: function(text) {
+      if (visualizer && text && typeof visualizer.launchSongTitleAnim === "function") {
+        try { visualizer.launchSongTitleAnim(String(text)); } catch (_) {}
+      }
+    },
+    setSensitivity: function(value) {
+      if (typeof value === "number" && isFinite(value)) {
+        sensitivity = Math.max(0.2, Math.min(3.0, value));
+      }
+    },
+    setRunning: function(flag) {
+      const next = !!flag;
+      if (running === next) return;
+      running = next;
+      if (running) {
+        resizeCanvas();
+        rafId = requestAnimationFrame(renderLoop);
+      } else if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    }
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();
+</script>
+</body>
+</html>

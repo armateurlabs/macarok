@@ -289,6 +289,51 @@ final class LyricsTests: XCTestCase {
         return String(data: try! JSONSerialization.data(withJSONObject: value), encoding: .utf8)!
     }
 
+    func testLyricsTranslationCacheRoundTripLanguageListAndSourceHashInvalidation() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let query = LyricsLookupQuery(track: fixture.track)
+        let original = LRCParser.parse("[00:01.00]Нюркина песня\n[00:05.00]Льётся вода", source: .manual)
+        try fixture.store.saveLyrics(.from(original), for: query, manual: true)
+
+        let french = LyricsTranslationDocument(
+            targetLanguage: "French",
+            detectedSourceLanguage: "Russian",
+            lines: ["La chanson de Niourka", "L'eau coule"],
+            sourceHash: original.translationSourceHash,
+            providerName: "Test"
+        )
+        try fixture.store.saveLyricsTranslation(french, for: query)
+
+        let loaded = try fixture.store.cachedLyricsTranslation(for: query, targetLanguage: "french", sourceHash: original.translationSourceHash)
+        XCTAssertEqual(loaded, french)
+        let languages = try fixture.store.cachedLyricsTranslationLanguages(for: query, sourceHash: original.translationSourceHash)
+        XCTAssertEqual(languages, ["French"])
+
+        // When lyrics change, the old sourceHash must no longer match.
+        let edited = LRCParser.parse("[00:01.00]Updated lyrics", source: .manual)
+        XCTAssertNil(try fixture.store.cachedLyricsTranslation(for: query, targetLanguage: "French", sourceHash: edited.translationSourceHash))
+
+        try fixture.store.removeLyricsTranslation(for: query, targetLanguage: "French")
+        XCTAssertNil(try fixture.store.cachedLyricsTranslation(for: query, targetLanguage: "French", sourceHash: original.translationSourceHash))
+    }
+
+    func testLRCLIBAdvancedSearchFallsBackAcrossStrategiesAndDeduplicates() async throws {
+        let stub = LyricsHTTPStub(responses: [
+            .init(body: "[]"),
+            .init(body: "[]"),
+            .init(body: "[\(record(id: 42, title: "Test Song", duration: 120))]")
+        ])
+        let client = LRCLIBClient(minimumRequestSpacing: 0, transport: { try await stub.send($0) }, sleep: { _ in })
+        var q = query()
+        q.title = "Test Song (Remastered 2020)"
+        let results = try await client.searchAdvanced(q)
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results.first?.id, "42")
+        let reqs = await stub.requests
+        XCTAssertGreaterThanOrEqual(reqs.count, 3)
+    }
+
     private struct Fixture {
         let directory: URL
         let url: URL

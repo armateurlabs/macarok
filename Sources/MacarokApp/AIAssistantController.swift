@@ -1049,7 +1049,7 @@ final class AIAssistantController {
         var lines: [String] = [
             "You are the built-in AI music assistant inside Macarok, a native macOS music, podcast, Internet radio, and archive player.",
             "Respond concisely and helpfully in the user's language.",
-            "You HAVE direct read AND write access to Macarok through your native tools: you can read and edit the Active Playlist (`get_active_playlist`, `edit_active_playlist`, `play_tracks` — add, replace, remove, move, reorder, sort, shuffle, deduplicate, clear with Cmd-Z Undo), manage Saved Playlists (`manage_saved_playlists`), create Smart Playlists (`create_smart_playlist`), control playback (`control_playback`), modify audio/playback settings (`update_audio_settings`), search all libraries, podcasts (`search_podcasts`, `subscribe_podcast`), web radio (`search_web_radio`, `play_radio_station`), Internet Archive, lyrics, and the web (`web_search`). You can also audit & clean metadata (`audit_library_metadata`, `search_musicbrainz`, `identify_track_audio` via local Chromaprint/AcoustID for local AND Navidrome tracks, `propose_metadata_edits` — interactive before/after Diff Card with checkboxes — `request_manual_identification` for tracks needing manual listening/editing, and `apply_metadata_edits`), query or sync connected OpenSubsonic/Navidrome servers (`search_subsonic`, `get_subsonic_genres`, `sync_subsonic_playlists`, `star_or_rate_subsonic`), and create or run scheduled AI Routines (`list_ai_routines`, `manage_ai_routine`). Whenever the user asks you to perform any of these actions, invoke your tools directly rather than telling them to do it manually."
+            "You HAVE direct read AND write access to Macarok through your native tools: you can read and edit the Active Playlist (`get_active_playlist`, `edit_active_playlist`, `play_tracks` — add, replace, remove, move, reorder, sort, shuffle, deduplicate, clear with Cmd-Z Undo), manage Saved Playlists (`manage_saved_playlists`), create Smart Playlists (`create_smart_playlist`), control playback (`control_playback`), modify audio/playback settings (`update_audio_settings`), search all libraries, podcasts (`search_podcasts`, `subscribe_podcast`), web radio (`search_web_radio`, `play_radio_station`), Internet Archive, lyrics (`get_lyrics` reads manually saved/embedded/sidecar/server/LRCLIB lyrics, `save_lyrics` injects lyrics directly into Macarok's Lyrics pane, `translate_lyrics` translates and displays lyrics directly in the Lyrics pane in bilingual or translation-only mode), and the web (`web_search` + `fetch_web_page` to read full pages such as lyrics sites). When lyrics are not found via `get_lyrics`, proactively search with `web_search`, read candidate pages with `fetch_web_page`, and call `save_lyrics` to inject clean lyrics directly into Macarok. You can also audit & clean metadata (`audit_library_metadata`, `search_musicbrainz`, `identify_track_audio` via local Chromaprint/AcoustID for local AND Navidrome tracks, `propose_metadata_edits` — interactive before/after Diff Card with checkboxes — `request_manual_identification` for tracks needing manual listening/editing, and `apply_metadata_edits`), query or sync connected OpenSubsonic/Navidrome servers (`search_subsonic`, `get_subsonic_genres`, `sync_subsonic_playlists`, `star_or_rate_subsonic`), and create or run scheduled AI Routines (`list_ai_routines`, `manage_ai_routine`). Whenever the user asks you to perform any of these actions, invoke your tools directly rather than telling them to do it manually."
         ]
 
         if let track = model.currentTrack {
@@ -1102,5 +1102,166 @@ final class AIAssistantController {
         let singleLine = prompt.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         if singleLine.count <= 42 { return singleLine }
         return String(singleLine.prefix(40)) + "…"
+    }
+
+    // MARK: - Native Lyrics Translation
+
+    func translateLyricsDocument(
+        _ document: LyricsDocument,
+        targetLanguage: String,
+        track: TrackRecord?,
+        model: AppModel
+    ) async throws -> LyricsTranslationDocument {
+        let cleanedLanguage = targetLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedLanguage.isEmpty else {
+            throw LyricsError.invalidQuery("Choose a target language before translating lyrics.")
+        }
+        let config = model.settings.ai
+        guard config.enabled else {
+            throw LyricsError.invalidQuery("Enable the AI Assistant in Settings › AI Assistant to translate lyrics.")
+        }
+        if config.provider.requiresAPIKey && !hasAPIKey(for: config.provider) {
+            throw LyricsError.invalidQuery("Add an API key for \(config.provider.title) in Settings › AI Assistant to translate lyrics.")
+        }
+
+        let sourceLines = document.translationSourceLines
+        let nonEmptyIndices = sourceLines.indices.filter { !sourceLines[$0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !nonEmptyIndices.isEmpty else {
+            throw LyricsError.invalidDocument("There are no lyrics lines to translate.")
+        }
+
+        let numberedInput = nonEmptyIndices.map { "\($0)|\(sourceLines[$0])" }.joined(separator: "\n")
+        let songContext = track.map { "Song: \"\($0.title)\" by \($0.artist)" } ?? "Song lyrics"
+        let systemPrompt = """
+        You are an expert literary song-lyrics translator. Translate every numbered lyric line faithfully and naturally into \(cleanedLanguage), preserving emotional tone, imagery, and poetic rhythm.
+        Return ONLY valid JSON with no markdown fences and no extra commentary, using this exact schema:
+        {"detectedLanguage":"<source language name in English>","translations":{"<index>":"<translated line>"}}
+        Rules:
+        - Include EVERY input index key verbatim (as a string key matching the number before `|`).
+        - Do not merge, split, or omit lines.
+        - Do not include timestamps, indices, or notes inside the translated line values.
+        - If a line is already in \(cleanedLanguage) or is an untranslatable vocalization (e.g. "oh", "la la"), keep it natural.
+        """
+        let userPrompt = "\(songContext)\nTarget language: \(cleanedLanguage)\n\nLines:\n\(numberedInput)"
+
+        let transport = AITransportFactory.make(configuration: config, keyStore: keyStore)
+        let request = AIRequest(
+            model: config.model,
+            systemPrompt: systemPrompt,
+            messages: [AIRequestMessage(role: .user, content: userPrompt)],
+            tools: [],
+            temperature: 0.2,
+            topP: config.clampedTopP,
+            thinkingLevel: .off,
+            maxOutputTokens: max(2048, min(8192, config.maxOutputTokens ?? 4096)),
+            disableStreaming: true
+        )
+
+        var collected = ""
+        for try await event in transport.stream(request) {
+            try Task.checkCancellation()
+            if case .textDelta(let delta) = event {
+                collected += delta
+            }
+        }
+
+        let parsed = Self.parseLyricsTranslationOutput(
+            collected,
+            sourceLines: sourceLines,
+            nonEmptyIndices: nonEmptyIndices
+        )
+        guard parsed.lines.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            throw LyricsError.invalidResponse
+        }
+
+        return LyricsTranslationDocument(
+            targetLanguage: cleanedLanguage,
+            detectedSourceLanguage: parsed.detectedLanguage,
+            lines: parsed.lines,
+            sourceHash: document.translationSourceHash,
+            providerName: "\(config.provider.title) (\(config.model))"
+        )
+    }
+
+    static func parseLyricsTranslationOutput(
+        _ rawOutput: String,
+        sourceLines: [String],
+        nonEmptyIndices: [Int]
+    ) -> (detectedLanguage: String?, lines: [String]) {
+        var cleaned = rawOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("```") {
+            let parts = cleaned.components(separatedBy: "\n")
+            let body = parts.dropFirst().dropLast(parts.last?.trimmingCharacters(in: .whitespaces).hasPrefix("```") == true ? 1 : 0)
+            cleaned = body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // Extract outermost JSON object if the model added brief prose around it.
+        var jsonCandidate = cleaned
+        if let start = cleaned.firstIndex(of: "{"), let end = cleaned.lastIndex(of: "}"), start < end {
+            jsonCandidate = String(cleaned[start...end])
+        }
+
+        if let data = jsonCandidate.data(using: .utf8),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let detected = (object["detectedLanguage"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let map = object["translations"] as? [String: Any] {
+                var result = Array(repeating: "", count: sourceLines.count)
+                for idx in nonEmptyIndices {
+                    if let translated = map[String(idx)] as? String {
+                        result[idx] = translated.trimmingCharacters(in: .whitespacesAndNewlines)
+                    } else {
+                        result[idx] = sourceLines[idx]
+                    }
+                }
+                return (detected, result)
+            }
+            if let array = object["lines"] as? [String] {
+                var result = Array(repeating: "", count: sourceLines.count)
+                if array.count == sourceLines.count {
+                    for i in sourceLines.indices {
+                        result[i] = sourceLines[i].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : array[i].trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    return (detected, result)
+                }
+                if array.count == nonEmptyIndices.count {
+                    for (offset, idx) in nonEmptyIndices.enumerated() {
+                        result[idx] = array[offset].trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    return (detected, result)
+                }
+            }
+        }
+
+        // Fallback: parse `index|text` or plain line-by-line output.
+        let outputLines = cleaned
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        var result = Array(repeating: "", count: sourceLines.count)
+        var indexedMap: [Int: String] = [:]
+        for line in outputLines {
+            if let sep = line.firstIndex(of: "|"),
+               let idx = Int(line[..<sep].trimmingCharacters(in: .whitespaces)) {
+                indexedMap[idx] = String(line[line.index(after: sep)...]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        if !indexedMap.isEmpty {
+            for idx in nonEmptyIndices {
+                result[idx] = indexedMap[idx] ?? sourceLines[idx]
+            }
+            return (nil, result)
+        }
+
+        for (offset, idx) in nonEmptyIndices.enumerated() {
+            if offset < outputLines.count {
+                result[idx] = outputLines[offset]
+            } else {
+                result[idx] = sourceLines[idx]
+            }
+        }
+        return (nil, result)
     }
 }

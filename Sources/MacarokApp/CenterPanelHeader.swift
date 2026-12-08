@@ -8,19 +8,23 @@ struct CenterPanelHeader: View {
     var body: some View {
         VStack(spacing: 0) {
             PanelHeader {
-                let pages: [CenterPage] = model.settings.ai.enabled ? [.home, .playing, .ai] : [.home, .playing]
-                let pickerWidth: CGFloat = model.settings.ai.enabled ? 312 : 208
+                let _ = model.settings.language
+                let pages: [CenterPage] = model.settings.ai.enabled
+                    ? [.home, .playing, .ai, .visualizations]
+                    : [.home, .playing, .visualizations]
+                let maxWidth: CGFloat = model.settings.ai.enabled ? 430 : 326
                 CenterSegmentedPicker(selection: Binding(get: { pages.firstIndex(of: model.centerPage) ?? 0 }, set: { index in
                     guard pages.indices.contains(index) else { return }
                     model.selectCenterPage(pages[index])
-                }), labels: pages.map(\.title), label: "Center panel", identifier: "centerPagePicker", maximumWidth: pickerWidth)
-                .frame(width: pickerWidth).frame(maxWidth: .infinity)
+                }), labels: pages.map(\.title), label: "Center panel", identifier: "centerPagePicker",
+                                      maximumWidth: maxWidth, proportional: true, compactLabels: pages.map(\.compactTitle))
+                .frame(maxWidth: maxWidth).frame(maxWidth: .infinity)
             }.accessibilityIdentifier("contextPanelHeader")
 
             PanelHeader {
                 Group {
                     // A show's Home has no recent/most-played sections; the row stays for a stable layout.
-                    if model.centerPage == .ai {
+                    if model.centerPage == .ai || model.centerPage == .visualizations {
                         Color.clear
                     } else if model.centerPage == .home && (model.focusedPodcastShowID != nil || model.libraryScope == .podcasts) {
                         Color.clear
@@ -41,8 +45,8 @@ struct CenterPanelHeader: View {
                                               fontSize: 10.5, proportional: true,
                                               compactLabels: ContextMode.allCases.map { mode in
                                                   switch mode {
-                                                  case .editMetadata: "Edit song"
-                                                  case .editAlbumMetadata: "Edit album"
+                                                  case .editMetadata: L10n.tr("Edit song")
+                                                  case .editAlbumMetadata: L10n.tr("Edit album")
                                                   default: mode.title
                                                   }
                                               })

@@ -10,6 +10,7 @@ struct MacarokApp: App {
             MainWindow(model: model)
                 .frame(minWidth: 1050, minHeight: 680)
                 .preferredColorScheme(model.settings.appearance.colorScheme)
+                .environment(\.locale, model.settings.language.locale)
                 .task { delegate.model = model; await model.start() }
                 .onOpenURL { model.openURL($0) }
         }
@@ -21,6 +22,7 @@ struct MacarokApp: App {
         Settings {
             SettingsView(model: model)
                 .preferredColorScheme(model.settings.appearance.colorScheme)
+                .environment(\.locale, model.settings.language.locale)
         }
     }
 }

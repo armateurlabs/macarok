@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MacarokAudio
 import MacarokCore
 import MacarokMetadata
 import SwiftUI
@@ -26,12 +27,14 @@ final class NativeRenderingTests: XCTestCase {
                 var rowCenters: [CGFloat]?
                 for page in CenterPage.allCases {
                     model.centerPage = page
-                    if page == .ai {
+                    if page == .ai || page == .visualizations {
                         for _ in 0..<6 { hosting.layoutSubtreeIfNeeded(); await Task.yield(); try await Task.sleep(for: .milliseconds(5)) }
                         let controls = segmentedControls(in: hosting)
-                        XCTAssertEqual(controls.count, 1, "AI Assistant keeps only the primary header selector.")
+                        XCTAssertEqual(controls.count, 1, "AI Assistant and Visualizations keep only the primary header selector.")
                         if let primaryFrame = controls.first.map({ $0.convert($0.bounds, to: hosting) }) {
-                            XCTAssertEqual(primaryFrame.midX, width / 2, accuracy: 1, "Primary selector must remain centered in AI view.")
+                            XCTAssertEqual(primaryFrame.midX, width / 2, accuracy: 1, "Primary selector must remain centered in AI and Visualizations views.")
+                            XCTAssertGreaterThanOrEqual(primaryFrame.minX, 0)
+                            XCTAssertLessThanOrEqual(primaryFrame.maxX, width + 1)
                             if let rowCenters { XCTAssertEqual(primaryFrame.midY, rowCenters[0], accuracy: 1) }
                         }
                         XCTAssertFalse(window.isVisible)
@@ -491,6 +494,152 @@ final class NativeRenderingTests: XCTestCase {
             model.contextMode = .context; model.currentQueueID = nil; model.restorePosition = 0
         }
         XCTAssertEqual(model.player.state, .stopped)
+    }
+
+    /// V2.0 showcase renders: Visualizations, Command Palette, Listening Stats, Bilingual Lyrics, Mini-Player, Shortcuts & General Settings.
+    func testRenderV2Showcase() async throws {
+        guard let outputPath = ProcessInfo.processInfo.environment["MACAROK_SNAPSHOT_DIRECTORY"], !outputPath.isEmpty else {
+            throw XCTSkip("Set MACAROK_SNAPSHOT_DIRECTORY to opt in to offscreen native component rendering.")
+        }
+        let output = URL(fileURLWithPath: outputPath, isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let demo = packageRoot.appendingPathComponent(".build/demo-library", isDirectory: true)
+        let marker = demo.appendingPathComponent(".macarok-demo.json")
+        guard FileManager.default.fileExists(atPath: marker.path) else {
+            XCTFail("Generate synthetic fixtures first: python3 scripts/create-demo-library.py .build/demo-library")
+            return
+        }
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("MacarokV2Render-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let store = try LibraryStore(url: temporary.appendingPathComponent("v2-render.sqlite"))
+        let source = SourceRecord(id: "v2-render-demo", kind: .local, name: "Macarok Demo", location: demo.absoluteString)
+        let scanner = LibraryScanner(artworkCacheURL: temporary.appendingPathComponent("Artwork", isDirectory: true))
+        let scan = try await scanner.scan(source: source, metadataReader: { try TagLibMetadataService.read(url: $0) })
+        try store.saveSource(source)
+        try store.upsertTracks(scan.tracks)
+        for (index, track) in scan.tracks.enumerated() {
+            let count = max(1, (scan.tracks.count - index) % 6 + 1)
+            for play in 0..<count {
+                try store.recordPlay(trackID: track.id, at: Date().addingTimeInterval(-Double((index * 3 + play) * 3_600)))
+            }
+        }
+
+        var preferences = AppPreferences()
+        preferences.volume = 0.72
+        preferences.appearance = .dark
+        preferences.language = .english
+        preferences.visualizer.titleOverlayMode = .always
+        preferences.lyricsTranslationMode = .bilingual
+        preferences.lyricsTranslationLanguage = "French"
+        let model = AppModel(store: store, preferences: preferences, registerSystemControls: false)
+        await model.start()
+        model.sourceID = source.id
+        await model.waitForLibraryLoad()
+        let featuredTracks = scan.tracks.filter { $0.album == "Afterlight" } + scan.tracks.filter { $0.album != "Afterlight" }
+        model.add(Array(featuredTracks.prefix(8)))
+        model.currentQueueID = model.queue.first?.id
+        model.restorePosition = 2.4
+
+        // Build a rich synthetic stereo audio frame for vibrant offscreen visualizer snapshots.
+        let spectrum: [Float] = (0..<64).map { i in
+            let x = Float(i) / 63.0
+            let bass = exp(-pow((x - 0.12) / 0.14, 2)) * 0.92
+            let mid = exp(-pow((x - 0.42) / 0.18, 2)) * 0.74
+            let treble = exp(-pow((x - 0.76) / 0.16, 2)) * 0.56
+            let ripple = 0.14 * sin(Float(i) * 0.95 + 0.4) + 0.08 * cos(Float(i) * 1.7)
+            return max(0.06, min(0.98, bass + mid + treble + ripple))
+        }
+        let leftWave: [Float] = (0..<512).map { i in
+            let t = Float(i) / 512.0 * .pi * 6.0
+            return 0.55 * sin(t) + 0.25 * sin(t * 2.3 + 0.7) + 0.15 * cos(t * 5.1)
+        }
+        let rightWave: [Float] = (0..<512).map { i in
+            let t = Float(i) / 512.0 * .pi * 6.0
+            return 0.52 * sin(t + 0.45) + 0.28 * cos(t * 2.1 - 0.3) + 0.14 * sin(t * 4.7)
+        }
+        let previewFrame = AudioVisualizationFrame(
+            spectrum: spectrum,
+            leftWaveform: leftWave,
+            rightWaveform: rightWave,
+            bass: 0.84, mid: 0.68, treble: 0.52, rms: 0.71,
+            peakLeft: 0.86, peakRight: 0.79, beat: 0.78,
+            isLiveAudio: true
+        )
+        model.visualizer.seedPreviewFrame(previewFrame, elapsedTime: 12.6, tapStatus: .active)
+
+        _ = NSApplication.shared
+
+        // 1. Visualizations (Winamp Classic Spectrum, Album Cover Halo, Synthwave Horizon, Analog VU Meters)
+        model.centerPage = .visualizations
+        for (style, filename) in [
+            (NativeVisualizerStyle.winampSpectrum, "visualizations-spectrum-dark.png"),
+            (.albumCoverHalo, "visualizations-halo-dark.png"),
+            (.synthwaveHorizon, "visualizations-synthwave-dark.png"),
+            (.analogVUMeters, "visualizations-vu-dark.png"),
+        ] {
+            model.settings.visualizer.selectedPresetID = style.presetID
+            try await render(MainWindow(model: model), size: NSSize(width: 1380, height: 860), scheme: .dark,
+                             destination: output.appendingPathComponent(filename))
+        }
+
+        // 2. Listening Stats & Insights (Home › Stats)
+        model.centerPage = .home
+        model.homeFilter = .stats
+        try await render(MainWindow(model: model), size: NSSize(width: 1380, height: 860), scheme: .dark,
+                         destination: output.appendingPathComponent("listening-stats-dark.png"))
+        model.homeFilter = .all
+
+        // 3. Command Palette (⌘K)
+        model.showsCommandPalette = true
+        try await render(MainWindow(model: model), size: NSSize(width: 1380, height: 860), scheme: .dark,
+                         destination: output.appendingPathComponent("command-palette-dark.png"))
+        model.showsCommandPalette = false
+
+        // 4. Bilingual Translated Synchronized Lyrics
+        if let current = model.currentTrack {
+            let lrc = """
+            [00:00.00]A quiet road beneath the stars
+            [00:04.00]Silver echoes across the bay
+            [00:08.00]Signals glowing through the dark
+            [00:12.00]The night remembers every melody
+            """
+            let doc = LRCParser.parse(lrc, source: .manual)
+            let query = LyricsLookupQuery(track: current)
+            try store.saveLyrics(.from(doc), for: query, manual: true)
+            let translation = LyricsTranslationDocument(
+                targetLanguage: "French",
+                detectedSourceLanguage: "English",
+                lines: [
+                    "Une route paisible sous les étoiles",
+                    "Des échos d'argent sur la baie",
+                    "Des signaux brillant dans la nuit",
+                    "La nuit se souvient de chaque mélodie",
+                ],
+                sourceHash: doc.translationSourceHash,
+                providerName: "Macarok AI"
+            )
+            try store.saveLyricsTranslation(translation, for: query)
+            model.centerPage = .playing
+            model.contextMode = .lyrics
+            model.lyricsRevision += 1
+            try await render(MainWindow(model: model), size: NSSize(width: 1380, height: 860), scheme: .dark,
+                             destination: output.appendingPathComponent("lyrics-bilingual-dark.png"))
+        }
+
+        // 5. Floating Always-on-Top Mini-Player
+        try await render(
+            FloatingMiniPlayerView(model: model, controller: model.miniPlayer),
+            size: NSSize(width: 392, height: 128),
+            scheme: .dark,
+            destination: output.appendingPathComponent("mini-player-dark.png")
+        )
+
+        // 6. Settings › Shortcuts & Settings › General (Language + LAN Web Remote)
+        try await render(SettingsView(model: model, initialTab: .shortcuts), size: NSSize(width: 680, height: 600), scheme: .dark,
+                         destination: output.appendingPathComponent("settings-shortcuts-dark.png"))
+        try await render(SettingsView(model: model, initialTab: .general), size: NSSize(width: 680, height: 600), scheme: .dark,
+                         destination: output.appendingPathComponent("settings-general-dark.png"))
     }
 
     private func segmentedControls(in view: NSView) -> [NSSegmentedControl] {

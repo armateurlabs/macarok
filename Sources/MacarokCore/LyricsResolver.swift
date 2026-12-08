@@ -11,6 +11,10 @@ public actor LyricsResolver {
         try await client.search(query, text: text)
     }
 
+    public func searchAdvanced(_ query: LyricsLookupQuery) async throws -> [LyricsCandidate] {
+        try await client.searchAdvanced(query)
+    }
+
     public func resolve(track: TrackRecord, store: LibraryStore,
                         local: Provider = { _ in nil }, server: Provider = { _ in nil },
                         forceRefresh: Bool = false) async throws -> LyricsLookupResult {

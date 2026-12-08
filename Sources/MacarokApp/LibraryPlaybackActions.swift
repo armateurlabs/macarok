@@ -25,6 +25,15 @@ struct AlbumMetadataAction: View {
         Button("Edit Album Metadata…") {
             if let track = model.tracksForAlbum(album).first { model.beginAlbumMetadataEditing(track) }
         }.disabled(album.tracks.isEmpty)
+        if model.sourcesByID[album.sourceID]?.kind == .openSubsonic, let controller = model.podcastDownloads {
+            Divider()
+            Button("Download Album for Offline", systemImage: "arrow.down.circle") {
+                controller.downloadAlbumForOffline(album)
+            }.disabled(album.tracks.isEmpty)
+            Button("Export Album Files…", systemImage: "square.and.arrow.down.on.square") {
+                controller.exportAlbum(album)
+            }.disabled(album.tracks.isEmpty)
+        }
         if model.settings.ai.enabled {
             Button("Ask AI about Album…") { model.askAI(aboutAlbum: album) }
         }
