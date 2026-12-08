@@ -7,6 +7,7 @@ struct ContextPane: View {
         VStack(spacing: 0) {
             CenterPanelHeader(model: model)
             if model.centerPage == .ai && model.settings.ai.enabled { AIAssistantView(model: model) }
+            else if model.centerPage == .visualizations { VisualizerPane(model: model) }
             else if model.centerPage == .home { homeContent }
             else { playingContent }
         }
@@ -82,7 +83,7 @@ struct ContextPane: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         switch model.contextPage {
-                        case .home, .track, .ai:
+                        case .home, .track, .ai, .visualizations:
                             if let track = model.playingContextTrack { TrackContextView(model: model, track: track) }
                             else { ContentUnavailableView("Choose a Track", systemImage: "music.note", description: Text("Play or select a track to see its context.")) }
                         case .album:

@@ -6,7 +6,7 @@
 
 A native macOS music player inspired by Amarok 1.4: a searchable library, rich listening context, and an active playlist in three persistent panels.
 
-**Status:** stable native macOS application. The SwiftUI app includes libVLC 4 playback, a SQLite library, local/OpenSubsonic/Bandcamp/podcast sources, Internet radio, Internet Archive (Live Music Archive and LibriVox), optional Last.fm scrobbling, CUE tracks, and metadata/artwork editors.
+**Status:** stable native macOS application (v2.0). The SwiftUI app includes libVLC 4 playback, a SQLite library, real-time audio visualizations (8 native 60 FPS visualizers + 300 offline MilkDrop / Butterchurn WebGL2 presets), an AI Assistant, bilingual lyrics translation, a Command Palette (`⌘K`), a floating Always-on-Top mini-player, an opt-in LAN Web Remote with QR code, native AirPlay, categorized keyboard shortcuts, local/OpenSubsonic/Navidrome/Bandcamp/podcast sources, Internet radio, Internet Archive (Live Music Archive and LibriVox), Last.fm & ListenBrainz scrobbling, CUE tracks, metadata/artwork editors, and 7 interface languages (English, Français, Deutsch, Italiano, Español, 中文, 日本語).
 
 ## Download
 
@@ -19,6 +19,30 @@ Native SwiftUI views rendered from the current application with a synthetic musi
 **Home · Light** — library browsing, recently added albums, listening history, and the active playlist grouped by album.
 
 ![Macarok Home in Light appearance](design/native/home-light.png)
+
+**Visualizations · Winamp Classic Spectrum (Dark)** — real-time macOS Core Audio Process Tap (`vDSP` 64-band FFT) with 8 native 60 FPS shaders, 300 bundled offline MilkDrop / Butterchurn WebGL2 presets, OSD title overlay, and detachable fullscreen pop-out window.
+
+![Macarok Visualizations — Winamp Classic Spectrum in Dark appearance](design/native/visualizations-spectrum-dark.png)
+
+**Visualizations · Album Cover Halo (Dark)** — beat-reactive album artwork surrounded by a radial frequency spectrum. Also available: [Synthwave Horizon](design/native/visualizations-synthwave-dark.png) and [Analog VU Meters](design/native/visualizations-vu-dark.png).
+
+![Macarok Visualizations — Album Cover Halo in Dark appearance](design/native/visualizations-halo-dark.png)
+
+**Command Palette (`⌘K`) · Dark** — instant keyboard-first search across playback actions, tracks, albums, radio stations, playlists, smart playlists, 308 visualizer presets, audio output devices, and AI prompts.
+
+![Macarok Command Palette in Dark appearance](design/native/command-palette-dark.png)
+
+**Bilingual Synchronized Lyrics · Dark** — switch between *Original*, *Bilingual*, and *Translation* views with persistent per-language caching and auto-scroll.
+
+![Macarok Bilingual Synchronized Lyrics in Dark appearance](design/native/lyrics-bilingual-dark.png)
+
+**Listening Stats & Insights · Dark** — listening streaks, time ranges, daily activity charts, genres, decades, and forgotten favorites inside `Home › Stats`.
+
+![Macarok Listening Stats in Dark appearance](design/native/listening-stats-dark.png)
+
+**Floating Always-on-Top Mini-Player (`⌘⇧M`) · Dark** — frameless compact HUD with live 28-bar spectrum, scrubbable timeline, artwork, and quick transport controls.
+
+![Macarok Floating Mini-Player in Dark appearance](design/native/mini-player-dark.png)
 
 **Playing · Dark** — album context and individual CUE tracks, with the album selected in the library and the playlist grouped by album.
 
@@ -47,7 +71,15 @@ Podcast views are also available as [Shows · Light](design/native/podcasts-show
 Internet Archive views are also available in [Live Music Archive · Light](design/native/archive-live-light.png) and [LibriVox · Dark](design/native/archive-librivox-dark.png). They are rendered from synthetic recordings and cached responses, without contacting archive.org.
 
 <details>
-<summary>Lyrics, metadata editors, and more native views</summary>
+<summary>Shortcuts manager, 7-language settings, metadata editors, and more native views</summary>
+
+**Categorized Keyboard Shortcuts (`Settings › Shortcuts`)** — 30 in-app and 11 global shortcuts grouped by category with search, filters, and live conflict detection.
+
+![Categorized Keyboard Shortcuts in Dark appearance](design/native/settings-shortcuts-dark.png)
+
+**Interface Language & General Settings (`Settings › General`)** — instant switching between English, Français, Deutsch, Italiano, Español, 中文 (简体), and 日本語, plus opt-in LAN Web Remote with QR code.
+
+![General Settings and Language Selector in Dark appearance](design/native/settings-general-dark.png)
 
 **Synchronized lyrics and All Sources**
 
@@ -88,14 +120,23 @@ The wolf-and-apple icon is generated from the checked-in artwork at every build.
 
 Open `Package.swift` in Xcode for development, or use `swift build` and `swift test` from the command line. The app bundle is the recommended way to run the application with its resources and macOS integration.
 
-To build a versioned disk image locally, run `./scripts/package-dmg.sh 1.2.1 5`. Tags such as `v1.2.1` trigger the GitHub Actions release workflow. See [release procedures](docs/RELEASING.md).
+To build a versioned disk image locally, run `./scripts/package-dmg.sh 2.0.0 6`. Tags such as `v2.0.0` trigger the GitHub Actions release workflow. See [release procedures](docs/RELEASING.md).
 
 ## Native application
 
-- Three resizable panels: library, listening context/lyrics, and active playlist, with matching panel headers.
+- Three resizable panels: library, listening context/lyrics/AI/visualizations, and active playlist, with matching panel headers.
+- **Full Internationalization (7 Languages)**: native localization in English, Français, Deutsch, Italiano, Español, 中文 (简体), and 日本語, with instant live switching in **Settings › General › Language**.
+- **Hybrid Audio Visualizations**: macOS 14.2+ Core Audio Process Tap (`vDSP` 64-band FFT) driving 8 native 60 FPS SwiftUI Canvas visualizers (Winamp Classic Spectrum, Phosphor Oscilloscope, Album Cover Halo, Analog VU Meters, Synthwave Horizon, Radial Mirror Waves, Starfield Warp, Aurora Plasma) and 300 bundled offline MilkDrop / Butterchurn WebGL2 presets, with a searchable preset browser, favorites, auto-cycle, OSD title overlays, and a detachable fullscreen pop-out window.
+- **Command Palette (`⌘K`) & Floating Mini-Player (`⌘⇧M`)**: keyboard-first search over actions, library items, presets, audio devices, and AI prompts; frameless Always-on-Top floating mini-player with live 28-bar spectrum.
+- **LAN Web Remote + QR Code & Native AirPlay**: opt-in local mobile web remote (`Network.framework`) secured with a random access token and paired via QR code in Settings, plus native AirPlay output routing (`AVRoutePickerView`).
+- **Categorized Keyboard Shortcuts Manager (`Settings › Shortcuts`)**: 30 customizable in-app shortcuts and 11 global system-wide shortcuts with search, category chips, and live conflict detection.
+- **Audio & Playback Controls**: 10-band Equalizer with presets, ReplayGain, separate music vs. spoken-word playback speed, Audio Output Device selector, Sleep Timer, Stop After Current Track, and inline Active Playlist filtering.
+- **AI Assistant & Bilingual Lyrics Translation**: bring-your-own-key / local LLM assistant with library, ListenBrainz, web fetch, and lyrics tools, plus Original / Bilingual / Translation synchronized lyrics views with SQLite caching.
+- **Navidrome / OpenSubsonic Offline Downloads & Export**: download tracks or complete albums for offline playback, or export audio files directly to disk for sharing, alongside OpenSubsonic playlist & starred/rating sync.
+- **Listening Stats & Smart Playlists**: SQLite-backed dynamic rule playlists and a `Home › Stats` dashboard with streaks, listening time, genres, decades, and forgotten favorites.
 - Browse one source or opt into All Sources; artist names group together while albums, tracks, folders, and credentials retain their origins.
 - System, Light, and Dark appearances; artist, album, year, folder, and tag browsing.
-- Local MP3, FLAC, Ogg Vorbis, Opus, and other TagLib/VLC formats; OpenSubsonic original streams; RSS/Atom podcasts.
+- Local MP3, FLAC, Ogg Vorbis, Opus, and other TagLib/VLC formats; OpenSubsonic original streams; RSS/Atom podcasts with OPML import/export.
 - Internet Radio, Podcasts, Live Music Archive, and LibriVox available from the first launch; a single Podcasts entry browses Apple Podcasts by country and genre and previews shows before subscribing.
 - Source catalog with Bandcamp setup, Podcast Index / Apple Podcasts discovery, Radio Browser search or direct station URLs, and on-demand browsing of the Live Music Archive and LibriVox audiobooks.
 - CUE sheets expose individual tracks without splitting the original audio.

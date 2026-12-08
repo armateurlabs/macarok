@@ -14,6 +14,7 @@ Macarok's own source code is licensed under the MIT license in the repository's 
 | utfcpp bundled with TagLib | https://github.com/nemtrif/utfcpp | Boost Software License 1.0 |
 | Optional Chromaprint / fpcalc 1.6.2 | https://github.com/acoustid/chromaprint/tree/v1.6.2 | LGPL 2.1 or later, including upstream notices for MIT-licensed Chromaprint code |
 | FFmpeg 8.0 in the upstream fpcalc helper | https://ffmpeg.org/releases/ffmpeg-8.0.tar.gz | LGPL 2.1 or later in this upstream build; see https://github.com/acoustid/ffmpeg-build/tree/v8.0-1 for the build configuration |
+| Butterchurn 2.6.7 & butterchurn-presets 2.4.7 | https://github.com/jberg/butterchurn and https://github.com/jberg/butterchurn-presets | MIT |
 
 Pinned revisions and the VLCKit binary checksum are recorded in `Package.swift` and `Package.resolved`. Dependency license texts available in the SwiftPM checkouts are copied into the application bundle by the build script. Upstream VLCKit source and redistribution information are available from VideoLAN.
 

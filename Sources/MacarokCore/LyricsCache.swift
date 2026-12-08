@@ -24,6 +24,20 @@ public enum LyricsCacheStorage {
                 );
                 """)
         }
+        migrator.registerMigration("lyrics-translations-v1") { db in
+            try db.execute(sql: """
+                CREATE TABLE lyricsTranslations (
+                    sourceID TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                    trackID TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                    languageKey TEXT NOT NULL,
+                    targetLanguage TEXT NOT NULL,
+                    sourceHash TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    updatedAt DOUBLE NOT NULL,
+                    PRIMARY KEY (sourceID, trackID, languageKey)
+                );
+                """)
+        }
     }
 }
 
@@ -72,6 +86,89 @@ extension LibraryStore {
     public func removeLyrics(for query: LyricsLookupQuery) throws {
         try database.write { db in
             try db.execute(sql: "DELETE FROM lyricsCache WHERE sourceID = ? AND trackID = ?", arguments: [query.sourceID, query.trackID])
+        }
+    }
+
+    public func cachedLyricsTranslation(
+        for query: LyricsLookupQuery,
+        targetLanguage: String,
+        sourceHash: String
+    ) throws -> LyricsTranslationDocument? {
+        let key = LyricsTranslationDocument.normalizedLanguageKey(targetLanguage)
+        guard !key.isEmpty else { return nil }
+        return try database.read { db in
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT payload FROM lyricsTranslations WHERE sourceID = ? AND trackID = ? AND languageKey = ? AND sourceHash = ?",
+                arguments: [query.sourceID, query.trackID, key, sourceHash]
+            ) else { return nil }
+            let payload: Data = row["payload"]
+            return try JSONDecoder().decode(LyricsTranslationDocument.self, from: payload)
+        }
+    }
+
+    public func cachedLyricsTranslationLanguages(
+        for query: LyricsLookupQuery,
+        sourceHash: String
+    ) throws -> [String] {
+        try database.read { db in
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT targetLanguage FROM lyricsTranslations WHERE sourceID = ? AND trackID = ? AND sourceHash = ? ORDER BY updatedAt DESC",
+                arguments: [query.sourceID, query.trackID, sourceHash]
+            )
+            return rows.compactMap { $0["targetLanguage"] as String? }
+        }
+    }
+
+    public func saveLyricsTranslation(
+        _ translation: LyricsTranslationDocument,
+        for query: LyricsLookupQuery
+    ) throws {
+        let key = LyricsTranslationDocument.normalizedLanguageKey(translation.targetLanguage)
+        guard !key.isEmpty else { throw LyricsError.invalidQuery("Specify a target language for lyrics translation.") }
+        guard !translation.translatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw LyricsError.invalidDocument("Cannot save an empty lyrics translation.")
+        }
+        let payload = try JSONEncoder().encode(translation)
+        try database.write { db in
+            guard let track = try TrackRecord.fetchOne(db, key: query.trackID), track.sourceID == query.sourceID else {
+                throw LibraryStoreError.trackNotFound(query.trackID)
+            }
+            try db.execute(sql: """
+                INSERT INTO lyricsTranslations(sourceID, trackID, languageKey, targetLanguage, sourceHash, payload, updatedAt)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(sourceID, trackID, languageKey) DO UPDATE SET
+                    targetLanguage = excluded.targetLanguage,
+                    sourceHash = excluded.sourceHash,
+                    payload = excluded.payload,
+                    updatedAt = excluded.updatedAt
+                """, arguments: [
+                    track.sourceID,
+                    track.id,
+                    key,
+                    translation.targetLanguage,
+                    translation.sourceHash,
+                    payload,
+                    translation.updatedAt.timeIntervalSince1970
+                ])
+        }
+    }
+
+    public func removeLyricsTranslation(for query: LyricsLookupQuery, targetLanguage: String? = nil) throws {
+        try database.write { db in
+            if let targetLanguage {
+                let key = LyricsTranslationDocument.normalizedLanguageKey(targetLanguage)
+                try db.execute(
+                    sql: "DELETE FROM lyricsTranslations WHERE sourceID = ? AND trackID = ? AND languageKey = ?",
+                    arguments: [query.sourceID, query.trackID, key]
+                )
+            } else {
+                try db.execute(
+                    sql: "DELETE FROM lyricsTranslations WHERE sourceID = ? AND trackID = ?",
+                    arguments: [query.sourceID, query.trackID]
+                )
+            }
         }
     }
 }

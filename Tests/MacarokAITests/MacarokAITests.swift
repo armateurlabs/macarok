@@ -512,6 +512,30 @@ final class MacarokAITests: XCTestCase {
         XCTAssertFalse(decoded.voiceAutoReadAloud)
         XCTAssertTrue(decoded.voicePushToTalkEnabled)
     }
+
+    func testWebPageFetchBlocksPrivateHostsAndExtractsUnicodeLyricsHTML() {
+        XCTAssertTrue(AIWebSearchClient.isBlockedHost("localhost"))
+        XCTAssertTrue(AIWebSearchClient.isBlockedHost("127.0.0.1"))
+        XCTAssertTrue(AIWebSearchClient.isBlockedHost("192.168.1.42"))
+        XCTAssertTrue(AIWebSearchClient.isBlockedHost("10.0.0.5"))
+        XCTAssertTrue(AIWebSearchClient.isBlockedHost("169.254.169.254"))
+        XCTAssertTrue(AIWebSearchClient.isBlockedHost("::1"))
+        XCTAssertFalse(AIWebSearchClient.isBlockedHost("lrclib.net"))
+        XCTAssertFalse(AIWebSearchClient.isBlockedHost("genius.com"))
+
+        let html = """
+        <html><head><title>&#1071;&#1085;&#1082;&#1072; &mdash; Lyrics</title><style>body{color:red;}</style></head>
+        <body><nav>Menu</nav><script>var x=1;</script>
+        <div class="lyrics"><p>Line one<br/>Line two</p><p>&#x041D;&#x044E;&#x0440;&#x043A;&#x0438;&#x043D;&#x0430; песня</p></div>
+        <footer>Copyright</footer></body></html>
+        """
+        let extracted = AIWebSearchClient.extractReadablePage(fromHTML: html)
+        XCTAssertEqual(extracted.title, "Янка — Lyrics")
+        XCTAssertTrue(extracted.text.contains("Line one\nLine two"))
+        XCTAssertTrue(extracted.text.contains("Нюркина песня"))
+        XCTAssertFalse(extracted.text.contains("var x=1"))
+        XCTAssertFalse(extracted.text.contains("Copyright"))
+    }
 }
 
 private struct InMemoryKeyStore: AIAPIKeyStoring {

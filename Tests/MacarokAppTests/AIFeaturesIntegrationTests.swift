@@ -179,4 +179,77 @@ final class AIFeaturesIntegrationTests: XCTestCase {
         model.performLocalShortcut("showAIAssistant")
         XCTAssertEqual(model.centerPage, .ai)
     }
+
+    func testAILyricsSaveReadTranslateAndOutputParsing() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("AILyrics-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try LibraryStore(url: dir.appendingPathComponent("library.sqlite"))
+        let source = SourceRecord(kind: .openSubsonic, name: "Navidrome", location: "https://music.example.invalid")
+        let track = TrackRecord(sourceID: source.id, title: "Нюркина песня", artist: "Янка Дягилева", album: "Домой!", duration: 190)
+        try store.saveSource(source)
+        try store.upsertTracks([track])
+
+        let model = AppModel(store: store, preferences: AppPreferences(), registerSystemControls: false)
+        await model.start()
+        defer { model.aiAssistant.stopRoutineScheduler() }
+
+        // Verify tool risk gating: save_lyrics is interactive for Macarok library, mutating when writing to local files.
+        var config = AIConfiguration()
+        config.lyricsAccessEnabled = true
+        config.webSearchEnabled = true
+        let tools = MacarokAIToolKit.toolDefinitions(for: config)
+        XCTAssertTrue(tools.contains { $0.name == "save_lyrics" })
+        XCTAssertTrue(tools.contains { $0.name == "translate_lyrics" })
+        XCTAssertTrue(tools.contains { $0.name == "fetch_web_page" })
+        XCTAssertEqual(MacarokAIToolKit.risk(for: "save_lyrics", in: tools, argumentsJSON: #"{"lyrics":"Hello"}"#), .interactive)
+        XCTAssertEqual(MacarokAIToolKit.risk(for: "save_lyrics", in: tools, argumentsJSON: #"{"lyrics":"Hello","writeToFiles":true}"#), .mutating)
+
+        // 1. Inject lyrics directly via save_lyrics tool
+        let initialRev = model.lyricsRevision
+        let saveOut = await MacarokAIToolKit.execute(
+            toolName: "save_lyrics",
+            argumentsJSON: #"{"trackID":"\#(track.id)","lyrics":"[00:05.00]От большого ума\n[00:10.00]Лишь сума да тюрьма"}"#,
+            model: model
+        )
+        XCTAssertTrue(saveOut.contains("\"ok\":true"), saveOut)
+        XCTAssertTrue(saveOut.contains("\"isSynced\":true"), saveOut)
+        XCTAssertGreaterThan(model.lyricsRevision, initialRev)
+
+        // 2. get_lyrics must now read the manually saved lyrics immediately!
+        let readOut = await MacarokAIToolKit.execute(
+            toolName: "get_lyrics",
+            argumentsJSON: #"{"trackID":"\#(track.id)"}"#,
+            model: model
+        )
+        XCTAssertTrue(readOut.contains("\"found\":true"), readOut)
+        XCTAssertTrue(readOut.contains("\"source\":\"manual\""), readOut)
+        XCTAssertTrue(readOut.contains("От большого ума"), readOut)
+
+        // 3. translate_lyrics with supplied lines persists to SQLite & activates bilingual display
+        let translateOut = await MacarokAIToolKit.execute(
+            toolName: "translate_lyrics",
+            argumentsJSON: #"{"trackID":"\#(track.id)","targetLanguage":"French","translatedLines":["De trop d'esprit","Ne viennent que besace et prison"],"displayMode":"bilingual"}"#,
+            model: model
+        )
+        XCTAssertTrue(translateOut.contains("\"ok\":true"), translateOut)
+        XCTAssertTrue(translateOut.contains("De trop d'esprit"), translateOut)
+        XCTAssertEqual(model.settings.lyricsTranslationLanguage, "French")
+        XCTAssertEqual(model.settings.lyricsTranslationMode, .bilingual)
+
+        // 4. Translation parser handles JSON map and fallback formats
+        let parsedJSON = AIAssistantController.parseLyricsTranslationOutput(
+            "```json\n{\"detectedLanguage\":\"Russian\",\"translations\":{\"0\":\"Line A\",\"2\":\"Line B\"}}\n```",
+            sourceLines: ["A", "", "B"],
+            nonEmptyIndices: [0, 2]
+        )
+        XCTAssertEqual(parsedJSON.detectedLanguage, "Russian")
+        XCTAssertEqual(parsedJSON.lines, ["Line A", "", "Line B"])
+
+        let parsedFallback = AIAssistantController.parseLyricsTranslationOutput(
+            "0|Ligne A\n2|Ligne B",
+            sourceLines: ["A", "", "B"],
+            nonEmptyIndices: [0, 2]
+        )
+        XCTAssertEqual(parsedFallback.lines, ["Ligne A", "", "Ligne B"])
+    }
 }

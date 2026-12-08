@@ -36,6 +36,15 @@ swift scripts/make-icon.swift
 cp Support/AppIcon.icns "$staged_app/Contents/Resources/AppIcon.icns"
 cp LICENSE "$staged_app/Contents/Resources/LICENSE.txt"
 cp Support/ThirdPartyNotices.md "$staged_app/Contents/Resources/ThirdPartyNotices.md"
+if [[ -d Support/Visualizer ]]; then
+    cp -R Support/Visualizer "$staged_app/Contents/Resources/Visualizer"
+fi
+if [[ -d Support/Localization ]]; then
+    for lproj in Support/Localization/*.lproj; do
+        [[ -d "$lproj" ]] || continue
+        cp -R "$lproj" "$staged_app/Contents/Resources/$(basename "$lproj")"
+    done
+fi
 mkdir -p "$staged_app/Contents/Resources/Licenses"
 cp .build/checkouts/GRDB.swift/LICENSE "$staged_app/Contents/Resources/Licenses/GRDB-MIT.txt"
 cp .build/checkouts/KeyboardShortcuts/license "$staged_app/Contents/Resources/Licenses/KeyboardShortcuts-MIT.txt"

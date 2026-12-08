@@ -14,7 +14,6 @@ struct SettingsView: View {
     @State private var confirmsPodcastsRemoval = false
     @State private var credentialSource: SourceRecord?
     @State private var trustVersion = 0
-    @State private var rejectedShortcutKeys: Set<String> = []
 
     init(model: AppModel, initialTab: SettingsTab = .general) {
         self.model = model
@@ -25,7 +24,7 @@ struct SettingsView: View {
         TabView(selection: $selectedTab) {
             general.tag(SettingsTab.general).tabItem { Label("General", systemImage: "gearshape") }
             playback.tag(SettingsTab.playback).tabItem { Label("Playback", systemImage: "play.circle") }
-            shortcuts.tag(SettingsTab.shortcuts).tabItem { Label("Shortcuts", systemImage: "keyboard") }
+            ShortcutsSettingsView(model: model).tag(SettingsTab.shortcuts).tabItem { Label("Shortcuts", systemImage: "keyboard") }
             sources.tag(SettingsTab.sources).tabItem { Label("Sources", systemImage: "externaldrive.connected.to.line.below") }
             PodcastSettingsView(model: model, podcasts: model.podcasts).tag(SettingsTab.podcasts).tabItem { Label { Text("Podcasts") } icon: { Image(nsImage: PodcastSourceIcon.settingsImage).renderingMode(.template) } }
             ServicesSettingsView(model: model).tag(SettingsTab.scrobbling).tabItem { Label("Services", systemImage: "network") }
@@ -76,8 +75,20 @@ struct SettingsView: View {
                         .fixedSize()
                 }
             }
-            Section("Menu Bar") {
+            Section("Language") {
+                Picker("Interface language", selection: $model.settings.language) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Text(lang.displayName).tag(lang)
+                    }
+                }
+                Text("Changes apply immediately across menus and panels.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Menu Bar & Mini-Player") {
                 Toggle("Show Macarok in the menu bar", isOn: $model.settings.showMenuBar)
+                Toggle("Keep Floating Mini-Player Always on Top", isOn: $model.settings.miniPlayerAlwaysOnTop)
+            }
+            Section("LAN Web Remote (iPhone / Browser)") {
+                LANRemoteSettingsCard(model: model)
             }
             Section("Updates") {
                 Toggle("Check for updates automatically", isOn: Binding(get: { model.updates.automaticallyChecksForUpdates },
@@ -167,8 +178,8 @@ struct SettingsView: View {
                 }
             }
             if let controller = model.podcastDownloads {
-                Section("Podcast and Audiobook Downloads") {
-                    Text("Episodes and LibriVox chapters download only when you choose to download them. Completed files stay until you remove them; removed episodes move to Trash. Unfinished transfers are cleaned up automatically.")
+                Section("Offline Downloads") {
+                    Text("Podcast episodes, LibriVox chapters, and Navidrome / OpenSubsonic tracks downloaded for offline playback stay until you remove them; removed files move to Trash.")
                         .font(.caption).foregroundStyle(.secondary)
                     Text(controller.directory.path).font(.caption).textSelection(.enabled)
                     Button("Open Downloads Folder…", action: controller.openFolder)
@@ -189,52 +200,6 @@ struct SettingsView: View {
         .onChange(of: model.settings.bufferSeconds) { _, value in
             if !value.isFinite { model.settings.bufferSeconds = 20 }
             else { model.settings.bufferSeconds = min(120, max(1, value)) }
-        }
-    }
-
-    private var shortcuts: some View {
-        Form {
-            Section {
-                LabeledContent("Mac media keys", value: "Play / Pause · Previous · Next")
-            }
-            Section("In App") {
-                localRecorder("Play / Pause", key: "playPause", fallback: .init(.space))
-                localRecorder("Next Track", key: "nextTrack", fallback: .init(.rightArrow, modifiers: [.command]))
-                localRecorder("Previous Track", key: "previousTrack", fallback: .init(.leftArrow, modifiers: [.command]))
-                localRecorder("Add to Playlist", key: "addToPlaylist", fallback: .init(.return, modifiers: [.command]))
-                localRecorder("Search Library", key: "search", fallback: .init(.f, modifiers: [.command]))
-                localRecorder("Show Current Track", key: "showCurrentTrack", fallback: .init(.l, modifiers: [.command]))
-                localRecorder("Show AI Assistant", key: "showAIAssistant", fallback: .init(.a, modifiers: [.command, .shift]))
-                Button("Restore In-App Defaults") { model.settings.localShortcuts = [:] }
-            }
-            Section("Global") {
-                KeyboardShortcuts.Recorder("Play / Pause", name: .playPause)
-                KeyboardShortcuts.Recorder("Next Track", name: .nextTrack)
-                KeyboardShortcuts.Recorder("Previous Track", name: .previousTrack)
-                KeyboardShortcuts.Recorder("Show Macarok", name: .showMacarok)
-                KeyboardShortcuts.Recorder("Show AI Assistant", name: .showAIAssistant)
-                KeyboardShortcuts.Recorder("AI Push-to-Talk", name: .aiPushToTalk)
-                Text("Choose a combination to enable a global shortcut. Clear it to disable it.").font(.caption).foregroundStyle(.secondary)
-            }
-        }.formStyle(.grouped)
-    }
-
-    private func localRecorder(_ title: String, key: String, fallback: KeyboardShortcuts.Shortcut) -> some View {
-        LabeledContent(title) {
-            VStack(alignment: .trailing, spacing: 4) {
-            KeyboardShortcuts.Recorder(shortcut: Binding(get: {
-                guard let data = model.settings.localShortcuts[key] else { return fallback }
-                return (try? JSONDecoder().decode(KeyboardShortcuts.Shortcut?.self, from: data)) ?? nil
-            }, set: { shortcut in
-                if let shortcut, model.isReservedArrowShortcut(shortcut) { rejectedShortcutKeys.insert(key); return }
-                rejectedShortcutKeys.remove(key)
-                if let data = try? JSONEncoder().encode(shortcut) { model.settings.localShortcuts[key] = data }
-            }))
-                if rejectedShortcutKeys.contains(key) || model.localShortcut(key).map({ model.isReservedArrowShortcut($0) }) == true {
-                    Text("Left and Right are reserved for seeking. Choose another shortcut.")
-                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }
         }
     }
 

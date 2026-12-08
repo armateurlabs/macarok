@@ -31,11 +31,19 @@ final class LyricsController {
     @ObservationIgnored private let fileWriter: FileWriter
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<[LyricsCandidate], Error>?
+    @ObservationIgnored private var translateTask: Task<Void, Never>?
     @ObservationIgnored private var requestID = UUID()
     @ObservationIgnored private var searchID = UUID()
+    @ObservationIgnored private var translateID = UUID()
     @ObservationIgnored private var document: LyricsDocument?
     @ObservationIgnored private var sheetTrack: TrackRecord?
     @ObservationIgnored private var candidates: [String: LyricsCandidate] = [:]
+
+    static let presetLanguages: [String] = [
+        "French", "English", "Spanish", "German", "Italian",
+        "Portuguese", "Japanese", "Korean", "Russian", "Chinese",
+        "Arabic", "Dutch", "Polish", "Turkish", "Swedish"
+    ]
 
     private(set) var track: TrackRecord?
     private(set) var state: LyricsViewState = .idle
@@ -45,6 +53,14 @@ final class LyricsController {
     private(set) var plainText = ""
     private(set) var displayLines: [LyricsDisplayLine] = []
     private(set) var isSavingToFiles = false
+    private(set) var translation: LyricsTranslationDocument?
+    private(set) var availableTranslationLanguages: [String] = []
+    private(set) var isTranslating = false
+    private(set) var translationError: String?
+    var targetLanguage: String = AppPreferences.defaultLyricsTranslationLanguage
+    var translationMode: LyricsTranslationMode = .bilingual
+    var showsCustomLanguageSheet = false
+    var customLanguageInput = ""
     var notice: String?
     var showsSearch = false {
         didSet { if !showsSearch { searchTask?.cancel(); searchTask = nil; searchID = UUID(); isSearching = false } }
@@ -70,6 +86,8 @@ final class LyricsController {
          }) {
         self.model = model; self.resolver = resolver ?? model.lyricsResolver
         self.localReader = localReader; self.fileWriter = fileWriter
+        self.targetLanguage = model.settings.lyricsTranslationLanguage
+        self.translationMode = model.settings.lyricsTranslationMode
     }
 
     static func requestKey(for track: TrackRecord?) -> String {
@@ -88,6 +106,23 @@ final class LyricsController {
         guard let track, let document, document.hasContent, !document.isInstrumental else { return false }
         return track.url?.isFileURL == true && model?.sources.contains(where: { $0.id == track.sourceID && $0.kind == .local }) == true
     }
+    var canTranslate: Bool {
+        guard !isLiveRadio, let document, document.hasContent, !document.isInstrumental else { return false }
+        return state == .loaded
+    }
+    var hasActiveTranslation: Bool {
+        guard let translation, let document else { return false }
+        return translation.sourceHash == document.translationSourceHash
+    }
+    var plainSourceLines: [String] {
+        document?.translationSourceLines ?? []
+    }
+
+    func translatedLine(at index: Int) -> String? {
+        guard hasActiveTranslation, let lines = translation?.lines, index >= 0, index < lines.count else { return nil }
+        let value = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
 
     func activeLineID(at position: Double) -> Int? {
         guard position.isFinite, !displayLines.isEmpty else { return nil }
@@ -103,7 +138,13 @@ final class LyricsController {
 
     private func load(track: TrackRecord?, force: Bool) async {
         cancelLoad()
+        cancelTranslation()
         self.track = track; notice = nil; document = nil; displayLines = []; plainText = ""; sourceLabel = ""; errorMessage = nil
+        translation = nil; availableTranslationLanguages = []; translationError = nil
+        if let model {
+            targetLanguage = model.settings.lyricsTranslationLanguage
+            translationMode = model.settings.lyricsTranslationMode
+        }
         guard let track else { state = .idle; return }
         if isLiveRadio {
             state = .failed; errorTitle = "Live Radio"; errorMessage = "Lyrics are unavailable for live radio streams."; return
@@ -141,6 +182,7 @@ final class LyricsController {
                 try Task.checkCancellation()
                 guard let self, self.requestID == id else { return }
                 self.apply(result)
+                await self.loadCachedTranslation()
             } catch is CancellationError { }
             catch {
                 guard let self, self.requestID == id, !Task.isCancelled else { return }
@@ -155,8 +197,133 @@ final class LyricsController {
     }
 
     private func cancelLoad() { loadTask?.cancel(); loadTask = nil; requestID = UUID() }
-    func cancel() { cancelLoad(); searchTask?.cancel(); searchTask = nil; searchID = UUID(); isSearching = false }
+    private func cancelTranslation() { translateTask?.cancel(); translateTask = nil; translateID = UUID(); isTranslating = false }
+    func cancel() { cancelLoad(); cancelTranslation(); searchTask?.cancel(); searchTask = nil; searchID = UUID(); isSearching = false }
     func reload() async { await load(track: track, force: true) }
+
+    func setTranslationMode(_ mode: LyricsTranslationMode) {
+        translationMode = mode
+        if let model {
+            model.settings.lyricsTranslationMode = mode
+        }
+    }
+
+    func setTargetLanguage(_ language: String) {
+        let cleaned = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        targetLanguage = cleaned
+        if let model {
+            model.settings.lyricsTranslationLanguage = cleaned
+        }
+    }
+
+    func translate(to language: String? = nil, force: Bool = false) async {
+        guard let model, let track, let document, canTranslate else { return }
+        let chosen = (language ?? targetLanguage).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !chosen.isEmpty else { return }
+        setTargetLanguage(chosen)
+
+        let query = LyricsLookupQuery(track: track)
+        let sourceHash = document.translationSourceHash
+
+        if !force {
+            if let cached = try? await model.performLibraryWork({
+                try $0.cachedLyricsTranslation(for: query, targetLanguage: chosen, sourceHash: sourceHash)
+            }) {
+                translation = cached
+                translationError = nil
+                if translationMode == .original { setTranslationMode(.bilingual) }
+                await refreshAvailableTranslations()
+                return
+            }
+        }
+
+        cancelTranslation()
+        let id = UUID()
+        translateID = id
+        isTranslating = true
+        translationError = nil
+        let targetTrack = track
+        let docSnapshot = document
+
+        let task = Task { [weak self] in
+            do {
+                let translated = try await model.aiAssistant.translateLyricsDocument(
+                    docSnapshot,
+                    targetLanguage: chosen,
+                    track: targetTrack,
+                    model: model
+                )
+                try Task.checkCancellation()
+                try await model.performLibraryWork { try $0.saveLyricsTranslation(translated, for: query) }
+                guard let self, self.translateID == id,
+                      self.track?.id == targetTrack.id, self.track?.sourceID == targetTrack.sourceID else { return }
+                self.translation = translated
+                self.translationError = nil
+                if self.translationMode == .original { self.setTranslationMode(.bilingual) }
+                self.notice = "Translated to \(translated.targetLanguage)."
+                await self.refreshAvailableTranslations()
+            } catch is CancellationError {
+            } catch {
+                guard let self, self.translateID == id, !Task.isCancelled else { return }
+                self.translationError = error.localizedDescription
+            }
+            if let self, self.translateID == id {
+                self.isTranslating = false
+                self.translateTask = nil
+            }
+        }
+        translateTask = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    func clearTranslation() async {
+        guard let model, let track else { translation = nil; return }
+        let query = LyricsLookupQuery(track: track)
+        let lang = translation?.targetLanguage ?? targetLanguage
+        try? await model.performLibraryWork { try $0.removeLyricsTranslation(for: query, targetLanguage: lang) }
+        translation = nil
+        translationError = nil
+        await refreshAvailableTranslations()
+    }
+
+    func loadCachedTranslation() async {
+        guard let model, let track, let document, document.hasContent, !document.isInstrumental else {
+            translation = nil
+            availableTranslationLanguages = []
+            return
+        }
+        let query = LyricsLookupQuery(track: track)
+        let sourceHash = document.translationSourceHash
+        let preferred = targetLanguage
+        let cached = try? await model.performLibraryWork {
+            try $0.cachedLyricsTranslation(for: query, targetLanguage: preferred, sourceHash: sourceHash)
+        }
+        guard self.track?.id == track.id, self.track?.sourceID == track.sourceID else { return }
+        translation = cached
+        await refreshAvailableTranslations()
+    }
+
+    private func refreshAvailableTranslations() async {
+        guard let model, let track, let document, document.hasContent else {
+            availableTranslationLanguages = []
+            return
+        }
+        let query = LyricsLookupQuery(track: track)
+        let sourceHash = document.translationSourceHash
+        let languages = (try? await model.performLibraryWork {
+            try $0.cachedLyricsTranslationLanguages(for: query, sourceHash: sourceHash)
+        }) ?? []
+        if self.track?.id == track.id, self.track?.sourceID == track.sourceID {
+            availableTranslationLanguages = languages
+        }
+    }
+
+    func askAIToFindLyrics() {
+        guard let model, let track, !isLiveRadio else { return }
+        let prompt = "Find the full lyrics for \"\(track.title)\" by \(track.artist) (use advanced search and web search/page fetch if needed), save them directly into Macarok's Lyrics pane with `save_lyrics`, and let me know when they are ready."
+        model.askAI(about: track, prompt: prompt)
+    }
 
     func openSearch() {
         guard let track, !isLiveRadio else { return }
@@ -178,7 +345,7 @@ final class LyricsController {
                                       artist: searchArtist, album: searchAlbum, duration: LyricsLookupQuery(track: target).duration)
         searchTask?.cancel()
         let resolver = resolver
-        let task = Task { try await resolver.search(query) }
+        let task = Task { try await resolver.searchAdvanced(query) }
         searchTask = task
         do {
             let values = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
@@ -186,7 +353,7 @@ final class LyricsController {
             guard searchID == id, showsSearch else { return }
             candidates = Dictionary(values.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             searchResults = values.map { .init(id: $0.id, title: $0.title, artist: $0.artist, album: $0.album, duration: $0.duration, plainText: $0.document.plainText) }
-            if values.isEmpty { searchError = "No matching lyrics were found. Try changing the title, artist, or album." }
+            if values.isEmpty { searchError = "No matching lyrics were found on LRCLIB. Try editing the fields or ask the AI Assistant to search the web." }
         } catch {
             if searchID == id, !Task.isCancelled { searchError = error.localizedDescription }
         }
@@ -220,6 +387,7 @@ final class LyricsController {
         try await model.performLibraryWork { try $0.saveLyrics(.from(document), for: query, manual: true) }
         if track?.sourceID == target.sourceID, track?.id == target.id {
             cancelLoad(); apply(.from(document)); notice = "Lyrics saved in your library."
+            await loadCachedTranslation()
         }
     }
 

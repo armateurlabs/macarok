@@ -112,6 +112,72 @@ public actor LRCLIBClient {
         catch { throw LyricsError.invalidResponse }
     }
 
+    /// Runs progressive multi-strategy LRCLIB searches (exact fields, album-omitted, simplified title/primary artist,
+    /// and free-text query) so tracks with non-Latin scripts, alternate spellings, or remaster suffixes still match.
+    public func searchAdvanced(_ query: LyricsLookupQuery) async throws -> [LyricsCandidate] {
+        let title = query.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = LyricsMatching.meaningful(query.artist)
+        let album = LyricsMatching.meaningful(query.album)
+        guard !title.isEmpty || artist != nil else {
+            throw LyricsError.invalidQuery("Enter a track title or artist to search for lyrics.")
+        }
+
+        var strategies: [(LyricsLookupQuery, String?)] = []
+        if !title.isEmpty {
+            strategies.append((query, nil))
+            if album != nil {
+                var noAlbum = query; noAlbum.album = ""
+                strategies.append((noAlbum, nil))
+            }
+            let simplified = LyricsMatching.simplifiedTitle(title)
+            let primaryArtist = artist.flatMap { LyricsMatching.artistNames($0).first }
+            if simplified != title || primaryArtist != artist {
+                var clean = query
+                clean.title = simplified
+                clean.artist = primaryArtist ?? query.artist
+                clean.album = ""
+                strategies.append((clean, nil))
+            }
+            if let artist {
+                strategies.append((query, "\(artist) \(simplified)"))
+            }
+            strategies.append((query, simplified))
+        } else if let artist {
+            strategies.append((query, artist))
+        }
+
+        var seen = Set<String>()
+        var collected: [LyricsCandidate] = []
+        var firstError: Error?
+        for (attemptQuery, freeText) in strategies {
+            try Task.checkCancellation()
+            do {
+                let batch = try await search(attemptQuery, text: freeText)
+                for candidate in batch where seen.insert(candidate.id).inserted {
+                    collected.append(candidate)
+                }
+                if collected.count >= 8 { break }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if firstError == nil { firstError = error }
+                if (error as? LyricsError)?.retryAfter != nil { break }
+            }
+        }
+        if collected.isEmpty, let firstError { throw firstError }
+        let targetDuration = query.duration.isFinite && query.duration > 0 ? query.duration : nil
+        return collected.sorted { lhs, rhs in
+            func score(_ c: LyricsCandidate) -> (Int, Int, Int, Double) {
+                let titleMatch = !title.isEmpty && LyricsMatching.titleMatches(c.title, title, allowSimplified: true) ? 0 : 1
+                let artistMatch = artist.map { LyricsMatching.artistMatches(c.artist, $0) ? 0 : 1 } ?? 0
+                let synced = c.document.isSynced ? 0 : 1
+                let delta = targetDuration.map { abs(c.duration - $0) } ?? 0
+                return (titleMatch + artistMatch, synced, titleMatch, delta)
+            }
+            return score(lhs) < score(rhs)
+        }
+    }
+
     private func request(path: String, parameters: [String: String]) async throws -> Data? {
         guard ["https", "http"].contains(baseURL.scheme?.lowercased() ?? ""), baseURL.host != nil,
               baseURL.user == nil, baseURL.password == nil, baseURL.query == nil, baseURL.fragment == nil,

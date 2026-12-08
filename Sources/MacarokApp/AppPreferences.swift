@@ -8,7 +8,7 @@ import MacarokCore
 enum Appearance: String, Codable, CaseIterable, Identifiable {
     case system, light, dark
     var id: String { rawValue }
-    var title: String { rawValue.capitalized }
+    var title: String { L10n.tr(rawValue.capitalized) }
     var colorScheme: ColorScheme? { self == .system ? nil : self == .dark ? .dark : .light }
 
     func isEffectivelyDark(systemColorScheme: ColorScheme) -> Bool {
@@ -23,14 +23,14 @@ enum Appearance: String, Codable, CaseIterable, Identifiable {
 enum RepeatMode: String, Codable, CaseIterable {
     case none, playlist, track
     var next: Self { self == .none ? .playlist : self == .playlist ? .track : .none }
-    var title: String { rawValue.capitalized }
+    var title: String { L10n.tr(rawValue.capitalized) }
     var symbol: String { self == .track ? "repeat.1" : "repeat" }
 }
 
 enum LibraryView: String, CaseIterable, Identifiable {
     case home, artists, albums, years, folders, tags, podcasts
     var id: String { rawValue }
-    var title: String { rawValue.capitalized }
+    var title: String { L10n.tr(rawValue.capitalized) }
     var symbol: String {
         switch self {
         case .home: "house"; case .artists: "person.2"; case .albums: "square.stack"; case .years: "calendar"
@@ -39,23 +39,88 @@ enum LibraryView: String, CaseIterable, Identifiable {
     }
 }
 
-enum ContextPage { case home, track, album, artist, folder, ai }
+enum ContextPage { case home, track, album, artist, folder, ai, visualizations }
 
 enum PodcastHubMode: String, CaseIterable, Identifiable {
     case browse, subscribed
     var id: String { rawValue }
-    var title: String { self == .browse ? "Browse" : "Subscribed" }
+    var title: String { L10n.tr(self == .browse ? "Browse" : "Subscribed") }
 }
 
 enum CenterPage: String, CaseIterable, Identifiable {
-    case home, playing, ai
+    case home, playing, ai, visualizations
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .home: "Home"
-        case .playing: "Playing"
-        case .ai: "AI Assistant"
+        case .home: L10n.tr("Home")
+        case .playing: L10n.tr("Playing")
+        case .ai: L10n.tr("AI Assistant")
+        case .visualizations: L10n.tr("Visualizations")
         }
+    }
+    var compactTitle: String {
+        switch self {
+        case .home: L10n.tr("Home")
+        case .playing: L10n.tr("Playing")
+        case .ai: L10n.tr("AI")
+        case .visualizations: L10n.tr("Visuals")
+        }
+    }
+}
+
+enum VisualizerTitleOverlayMode: String, Codable, CaseIterable, Identifiable {
+    case always, onTrackChange, never
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .always: L10n.tr("Always Show")
+        case .onTrackChange: L10n.tr("On Track Change")
+        case .never: L10n.tr("Never")
+        }
+    }
+}
+
+enum VisualizerPresetScope: String, Codable, CaseIterable, Identifiable {
+    case all, native, milkdrop, favorites
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: L10n.tr("All Presets")
+        case .native: L10n.tr("Native Only")
+        case .milkdrop: L10n.tr("MilkDrop Only")
+        case .favorites: L10n.tr("Favorites")
+        }
+    }
+}
+
+struct VisualizerSettings: Codable, Equatable {
+    var selectedPresetID: String = "native:winamp-spectrum"
+    var autoCycleEnabled: Bool = false
+    var autoCycleIntervalSeconds: Int = 25
+    var autoCycleScope: VisualizerPresetScope = .all
+    var blendSeconds: Double = 2.5
+    var shuffleCycle: Bool = true
+    var titleOverlayMode: VisualizerTitleOverlayMode = .onTrackChange
+    var titleOverlayShowArtwork: Bool = true
+    var milkdropTitleSplash: Bool = true
+    var sensitivity: Double = 1.0
+    var favoritePresetIDs: [String] = []
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        selectedPresetID = (try? c.decodeIfPresent(String.self, forKey: .selectedPresetID)) ?? "native:winamp-spectrum"
+        autoCycleEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .autoCycleEnabled)) ?? false
+        autoCycleIntervalSeconds = max(5, min(600, (try? c.decodeIfPresent(Int.self, forKey: .autoCycleIntervalSeconds)) ?? 25))
+        autoCycleScope = (try? c.decodeIfPresent(VisualizerPresetScope.self, forKey: .autoCycleScope)) ?? .all
+        blendSeconds = max(0, min(10, (try? c.decodeIfPresent(Double.self, forKey: .blendSeconds)) ?? 2.5))
+        shuffleCycle = (try? c.decodeIfPresent(Bool.self, forKey: .shuffleCycle)) ?? true
+        titleOverlayMode = (try? c.decodeIfPresent(VisualizerTitleOverlayMode.self, forKey: .titleOverlayMode)) ?? .onTrackChange
+        titleOverlayShowArtwork = (try? c.decodeIfPresent(Bool.self, forKey: .titleOverlayShowArtwork)) ?? true
+        milkdropTitleSplash = (try? c.decodeIfPresent(Bool.self, forKey: .milkdropTitleSplash)) ?? true
+        sensitivity = max(0.3, min(2.5, (try? c.decodeIfPresent(Double.self, forKey: .sensitivity)) ?? 1.0))
+        favoritePresetIDs = (try? c.decodeIfPresent([String].self, forKey: .favoritePresetIDs)) ?? []
     }
 }
 
@@ -64,11 +129,11 @@ enum HomeFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .all: "All"
-        case .recentlyAdded: "Recently added"
-        case .recentlyPlayed: "Recently played"
-        case .mostPlayed: "Most played"
-        case .stats: "Stats"
+        case .all: L10n.tr("All")
+        case .recentlyAdded: L10n.tr("Recently added")
+        case .recentlyPlayed: L10n.tr("Recently played")
+        case .mostPlayed: L10n.tr("Most played")
+        case .stats: L10n.tr("Stats")
         }
     }
 }
@@ -77,7 +142,12 @@ enum ContextMode: String, Codable, CaseIterable, Identifiable {
     case context, lyrics, wikipedia, youtube, editMetadata, editAlbumMetadata
     var id: String { rawValue }
     var title: String {
-        switch self { case .youtube: "YouTube"; case .editMetadata: "Edit song metadata"; case .editAlbumMetadata: "Edit album metadata"; default: rawValue.capitalized }
+        switch self {
+        case .youtube: L10n.tr("YouTube")
+        case .editMetadata: L10n.tr("Edit song metadata")
+        case .editAlbumMetadata: L10n.tr("Edit album metadata")
+        default: L10n.tr(rawValue.capitalized)
+        }
     }
 }
 
@@ -90,7 +160,11 @@ enum TrackDoubleClickAction: String, Codable, CaseIterable, Identifiable {
     case append, afterCurrent, playNow
     var id: String { rawValue }
     var title: String {
-        switch self { case .append: "Add to Playlist"; case .afterCurrent: "Add After Current Track"; case .playNow: "Play Now" }
+        switch self {
+        case .append: L10n.tr("Add to Playlist")
+        case .afterCurrent: L10n.tr("Add After Current Track")
+        case .playNow: L10n.tr("Play Now")
+        }
     }
 }
 
@@ -99,15 +173,16 @@ enum PlayingAutoSwitchMode: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .manualTrackStart: "Every manually started track"
-        case .oncePerLaunch: "First playback after app launch"
-        case .playbackSessionStart: "First playback after Stop or playlist end"
+        case .manualTrackStart: L10n.tr("Every manually started track")
+        case .oncePerLaunch: L10n.tr("First playback after app launch")
+        case .playbackSessionStart: L10n.tr("First playback after Stop or playlist end")
         }
     }
 }
 
 struct AppPreferences: Codable {
     var appearance: Appearance = .system
+    var language: AppLanguage = .system
     var showMenuBar = false
     var repeatMode: RepeatMode = .none
     var trackDoubleClickAction: TrackDoubleClickAction = .append
@@ -139,24 +214,60 @@ struct AppPreferences: Codable {
     var showPlaylistPanel = true
     var showAIChatListPanel = true
     var hasCompletedOnboarding = false
+    var lyricsTranslationLanguage: String = AppPreferences.defaultLyricsTranslationLanguage
+    var lyricsTranslationMode: LyricsTranslationMode = .bilingual
     var ai = AIConfiguration()
+    var visualizer = VisualizerSettings()
+    var miniPlayerAlwaysOnTop = true
+    var lanRemoteEnabled = false
+    var lanRemotePort = 8742
+    var lanRemoteToken: String = AppPreferences.generateRemoteToken()
     var buffer: Double? { customBuffer ? min(120, max(1, bufferSeconds)) : nil }
+
+    static func generateRemoteToken() -> String {
+        let alphabet = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+        var bytes = [UInt8](repeating: 0, count: 12)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return String(bytes.map { alphabet[Int($0) % alphabet.count] })
+    }
+
+    static var defaultLyricsTranslationLanguage: String {
+        let code = Locale.current.language.languageCode?.identifier ?? "en"
+        switch code {
+        case "fr": return "French"
+        case "es": return "Spanish"
+        case "de": return "German"
+        case "it": return "Italian"
+        case "pt": return "Portuguese"
+        case "ja": return "Japanese"
+        case "ko": return "Korean"
+        case "zh": return "Chinese"
+        case "ru": return "Russian"
+        case "ar": return "Arabic"
+        case "nl": return "Dutch"
+        case "pl": return "Polish"
+        default: return "English"
+        }
+    }
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case appearance, showMenuBar, repeatMode, trackDoubleClickAction, doubleClickPlays, playingAutoSwitchMode, customBuffer, bufferSeconds, volume, localShortcuts, librarySortOrder
+        case appearance, language, showMenuBar, repeatMode, trackDoubleClickAction, doubleClickPlays, playingAutoSwitchMode, customBuffer, bufferSeconds, volume, localShortcuts, librarySortOrder
         // Renamed when album groups became the default, so unreleased builds' saved Off does not persist.
         case playlistAlbumGroups = "showPlaylistAlbumGroups"
         case playlistShowsSources = "showPlaylistSources"
         case similarMixFollow, archiveQuality, podcastRefreshInterval
         case replayGainMode, replayGainPreamp, equalizer, customEqualizerPresets
         case musicPlaybackRate, spokenPlaybackRate, audioOutputDeviceUID, openSubsonicSyncStars
-        case showLibraryPanel, showPlaylistPanel, showAIChatListPanel, hasCompletedOnboarding, ai
+        case showLibraryPanel, showPlaylistPanel, showAIChatListPanel, hasCompletedOnboarding
+        case lyricsTranslationLanguage, lyricsTranslationMode, ai, visualizer
+        case miniPlayerAlwaysOnTop, lanRemoteEnabled, lanRemotePort, lanRemoteToken
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         appearance = try values.decodeIfPresent(Appearance.self, forKey: .appearance) ?? .system
+        language = (try? values.decodeIfPresent(AppLanguage.self, forKey: .language)) ?? .system
         showMenuBar = try values.decodeIfPresent(Bool.self, forKey: .showMenuBar) ?? false
         repeatMode = try values.decodeIfPresent(RepeatMode.self, forKey: .repeatMode) ?? .none
         trackDoubleClickAction = try values.decodeIfPresent(TrackDoubleClickAction.self, forKey: .trackDoubleClickAction)
@@ -185,11 +296,20 @@ struct AppPreferences: Codable {
         showPlaylistPanel = (try? values.decodeIfPresent(Bool.self, forKey: .showPlaylistPanel)) ?? true
         showAIChatListPanel = (try? values.decodeIfPresent(Bool.self, forKey: .showAIChatListPanel)) ?? true
         hasCompletedOnboarding = (try? values.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding)) ?? false
+        lyricsTranslationLanguage = (try? values.decodeIfPresent(String.self, forKey: .lyricsTranslationLanguage)) ?? AppPreferences.defaultLyricsTranslationLanguage
+        lyricsTranslationMode = (try? values.decodeIfPresent(LyricsTranslationMode.self, forKey: .lyricsTranslationMode)) ?? .bilingual
         ai = (try? values.decodeIfPresent(AIConfiguration.self, forKey: .ai)) ?? AIConfiguration()
+        visualizer = (try? values.decodeIfPresent(VisualizerSettings.self, forKey: .visualizer)) ?? VisualizerSettings()
+        miniPlayerAlwaysOnTop = (try? values.decodeIfPresent(Bool.self, forKey: .miniPlayerAlwaysOnTop)) ?? true
+        lanRemoteEnabled = (try? values.decodeIfPresent(Bool.self, forKey: .lanRemoteEnabled)) ?? false
+        lanRemotePort = min(65_535, max(1024, (try? values.decodeIfPresent(Int.self, forKey: .lanRemotePort)) ?? 8742))
+        let decodedToken = (try? values.decodeIfPresent(String.self, forKey: .lanRemoteToken)) ?? ""
+        lanRemoteToken = decodedToken.count >= 8 ? decodedToken : AppPreferences.generateRemoteToken()
     }
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(appearance, forKey: .appearance)
+        try values.encode(language, forKey: .language)
         try values.encode(showMenuBar, forKey: .showMenuBar)
         try values.encode(repeatMode, forKey: .repeatMode)
         try values.encode(trackDoubleClickAction, forKey: .trackDoubleClickAction)
@@ -216,7 +336,14 @@ struct AppPreferences: Codable {
         try values.encode(showPlaylistPanel, forKey: .showPlaylistPanel)
         try values.encode(showAIChatListPanel, forKey: .showAIChatListPanel)
         try values.encode(hasCompletedOnboarding, forKey: .hasCompletedOnboarding)
+        try values.encode(lyricsTranslationLanguage, forKey: .lyricsTranslationLanguage)
+        try values.encode(lyricsTranslationMode, forKey: .lyricsTranslationMode)
         try values.encode(ai, forKey: .ai)
+        try values.encode(visualizer, forKey: .visualizer)
+        try values.encode(miniPlayerAlwaysOnTop, forKey: .miniPlayerAlwaysOnTop)
+        try values.encode(lanRemoteEnabled, forKey: .lanRemoteEnabled)
+        try values.encode(lanRemotePort, forKey: .lanRemotePort)
+        try values.encode(lanRemoteToken, forKey: .lanRemoteToken)
     }
 
     static func load() -> Self {
@@ -230,9 +357,14 @@ extension KeyboardShortcuts.Name {
     static let playPause = Self("playPause")
     static let nextTrack = Self("nextTrack")
     static let previousTrack = Self("previousTrack")
+    static let volumeUp = Self("volumeUp")
+    static let volumeDown = Self("volumeDown")
+    static let muteToggle = Self("muteToggle")
     static let showMacarok = Self("showMacarok")
     static let showAIAssistant = Self("showAIAssistant")
     static let aiPushToTalk = Self("aiPushToTalk", initial: .init(.space, modifiers: [.option]))
+    static let visualizerNextPreset = Self("visualizerNextPreset")
+    static let visualizerRandomPreset = Self("visualizerRandomPreset")
 }
 
 extension Double {

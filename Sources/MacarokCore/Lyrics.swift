@@ -47,10 +47,78 @@ public struct LyricsDocument: Codable, Equatable, Sendable {
     /// Timings already include their source offset. Serialization therefore omits offset tags.
     public var lrcText: String? { LRCParser.serialize(self) }
 
+    /// Canonical line array used for 1-to-1 lyrics translation (matches `lines` when synced, or line-split `plainText` when unsynced).
+    public var translationSourceLines: [String] {
+        if !lines.isEmpty {
+            return lines.map { $0.text.removingInvisibleControls }
+        }
+        return plainText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .removingInvisibleControls
+            .components(separatedBy: "\n")
+    }
+
+    /// Stable hash of the source lyric text so cached translations invalidate automatically if lyrics change.
+    public var translationSourceHash: String {
+        StableID.make(isSynced ? "synced" : "plain", translationSourceLines.joined(separator: "\n"))
+    }
+
     public func sliced(from start: Double, to end: Double?) -> LyricsDocument {
         let selected = lines.filter { line in line.startTime >= start && (end.map { line.startTime < $0 } ?? true) }
             .map { LyricsLine(id: $0.id, startTime: $0.startTime - start, text: $0.text) }
         return LyricsDocument(lines: selected, source: source, providerID: providerID, isInstrumental: isInstrumental)
+    }
+}
+
+public enum LyricsTranslationMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case original
+    case bilingual
+    case translatedOnly
+
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .original: "Original"
+        case .bilingual: "Bilingual"
+        case .translatedOnly: "Translation"
+        }
+    }
+}
+
+public struct LyricsTranslationDocument: Codable, Equatable, Sendable {
+    public var targetLanguage: String
+    public var detectedSourceLanguage: String?
+    public var lines: [String]
+    public var translatedText: String
+    public var sourceHash: String
+    public var providerName: String?
+    public var updatedAt: Date
+
+    public init(
+        targetLanguage: String,
+        detectedSourceLanguage: String? = nil,
+        lines: [String],
+        translatedText: String? = nil,
+        sourceHash: String,
+        providerName: String? = nil,
+        updatedAt: Date = Date()
+    ) {
+        self.targetLanguage = targetLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.detectedSourceLanguage = detectedSourceLanguage?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.lines = lines
+        let joined = lines.joined(separator: "\n")
+        self.translatedText = (translatedText?.isEmpty == false ? translatedText : nil) ?? joined
+        self.sourceHash = sourceHash
+        self.providerName = providerName
+        self.updatedAt = updatedAt
+    }
+
+    public static func normalizedLanguageKey(_ language: String) -> String {
+        language
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
     }
 }
 

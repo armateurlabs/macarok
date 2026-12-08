@@ -217,25 +217,43 @@ enum MacarokAIToolKit {
         ])
 
         if configuration.lyricsAccessEnabled {
-            tools.append(
+            tools.append(contentsOf: [
                 AIToolDefinition(
                     name: "get_lyrics",
-                    description: "Fetch lyrics for the currently playing track or a specified artist and title.",
-                    inputSchemaJSON: #"{"type":"object","properties":{"artist":{"type":"string"},"title":{"type":"string"},"album":{"type":"string"}}}"#,
+                    description: "Read lyrics for the current track, a library track by trackID, or a specified artist/title. Checks manually saved/pasted lyrics, embedded audio tags, local .lrc/.txt sidecars, OpenSubsonic server lyrics, and multi-strategy advanced LRCLIB search.",
+                    inputSchemaJSON: #"{"type":"object","properties":{"trackID":{"type":"string"},"artist":{"type":"string"},"title":{"type":"string"},"album":{"type":"string"},"allowWebFallbackHint":{"type":"boolean"}}}"#,
                     risk: .readOnly
+                ),
+                AIToolDefinition(
+                    name: "save_lyrics",
+                    description: "Save or inject lyrics (plain text or timestamped LRC) directly into Macarok's Lyrics pane and library cache for the current track or a specified trackID, so they appear live immediately. Optionally writes them to local audio tags/.lrc sidecar when writeToFiles=true.",
+                    inputSchemaJSON: #"{"type":"object","properties":{"trackID":{"type":"string"},"lyrics":{"type":"string"},"writeToFiles":{"type":"boolean"},"openLyricsPane":{"type":"boolean"}},"required":["lyrics"]}"#,
+                    risk: .interactive
+                ),
+                AIToolDefinition(
+                    name: "translate_lyrics",
+                    description: "Translate the current track's (or specified trackID's) lyrics into any target language (e.g. French, English, Spanish, Japanese), cache the translation in Macarok, and display it live in the Lyrics pane in bilingual or translation-only mode.",
+                    inputSchemaJSON: #"{"type":"object","properties":{"trackID":{"type":"string"},"targetLanguage":{"type":"string"},"translatedLines":{"type":"array","items":{"type":"string"}},"displayMode":{"type":"string","enum":["bilingual","translatedOnly","original"]},"forceRetranslate":{"type":"boolean"}},"required":["targetLanguage"]}"#,
+                    risk: .interactive
                 )
-            )
+            ])
         }
 
         if configuration.webSearchEnabled {
-            tools.append(
+            tools.append(contentsOf: [
                 AIToolDefinition(
                     name: "web_search",
-                    description: "Search the web using Macarok's embedded web search (Built-in or configured External URL) for music reviews, discographies, artist discovery, concert info, or album release years.",
+                    description: "Search the web using Macarok's embedded web search (Built-in or configured External URL) for song lyrics, music reviews, discographies, artist discovery, concert info, or album release years.",
                     inputSchemaJSON: #"{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}"#,
                     risk: .readOnly
+                ),
+                AIToolDefinition(
+                    name: "fetch_web_page",
+                    description: "Fetch a public HTTP/HTTPS web page (e.g. from web_search results) and extract its clean readable text with preserved line breaks — ideal for reading full song lyrics pages before calling save_lyrics.",
+                    inputSchemaJSON: #"{"type":"object","properties":{"url":{"type":"string"},"maxCharacters":{"type":"integer"}},"required":["url"]}"#,
+                    risk: .readOnly
                 )
-            )
+            ])
         }
 
         return tools
@@ -276,12 +294,18 @@ enum MacarokAIToolKit {
             default: return .destructive
             }
         }
+        if toolName == "save_lyrics" {
+            let args = parseJSONObject(argumentsJSON)
+            return (args["writeToFiles"] as? Bool == true) ? .mutating : .interactive
+        }
         return tools.first(where: { $0.name == toolName })?.risk ?? .mutating
     }
 
     static func approvalSummary(toolName: String, argumentsJSON: String) -> (title: String, summary: String) {
         let args = parseJSONObject(argumentsJSON)
         switch toolName {
+        case "save_lyrics":
+            return ("Write Lyrics to Audio Files", "Save lyrics into Macarok and write them to the local audio file / .lrc sidecar.")
         case "update_audio_settings":
             return ("Modify Macarok Settings", "Apply playback/audio settings change: \(argumentsJSON)")
         case "apply_metadata_edits":
@@ -323,6 +347,10 @@ enum MacarokAIToolKit {
             return executeControlPlayback(args: args, model: model)
         case "get_lyrics":
             return await executeGetLyrics(args: args, model: model)
+        case "save_lyrics":
+            return await executeSaveLyrics(args: args, model: model)
+        case "translate_lyrics":
+            return await executeTranslateLyrics(args: args, model: model)
         case "search_podcasts":
             return await executeSearchPodcasts(args: args)
         case "subscribe_podcast":
@@ -335,6 +363,8 @@ enum MacarokAIToolKit {
             return await executeSearchInternetArchive(args: args)
         case "web_search":
             return await executeWebSearch(args: args, configuration: model.settings.ai)
+        case "fetch_web_page":
+            return await executeFetchWebPage(args: args, configuration: model.settings.ai)
         case "create_smart_playlist":
             return executeCreateSmartPlaylist(args: args, model: model)
         case "play_tracks":
@@ -1053,18 +1083,216 @@ enum MacarokAIToolKit {
         }
     }
 
+    private static func resolveLyricsTargetTrack(args: [String: Any], model: AppModel) -> TrackRecord? {
+        if let id = (args["trackID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            if let match = model.tracks.first(where: { $0.id == id }) { return match }
+            if let match = model.queue.first(where: { $0.track.id == id })?.track { return match }
+            if model.currentTrack?.id == id { return model.currentTrack }
+        }
+        let requestedTitle = (args["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let requestedArtist = (args["artist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !requestedTitle.isEmpty {
+            let foldedTitle = requestedTitle.lowercased()
+            let foldedArtist = requestedArtist.lowercased()
+            if let current = model.currentTrack,
+               current.title.lowercased() == foldedTitle,
+               foldedArtist.isEmpty || current.artist.lowercased().contains(foldedArtist) {
+                return current
+            }
+            if let libraryMatch = model.tracks.first(where: { track in
+                track.title.lowercased() == foldedTitle
+                    && (foldedArtist.isEmpty || track.artist.lowercased().contains(foldedArtist))
+            }) {
+                return libraryMatch
+            }
+            return nil
+        }
+        return model.lyricsContextTrack ?? model.currentTrack
+    }
+
     private static func executeGetLyrics(args: [String: Any], model: AppModel) async -> String {
-        let artist = (args["artist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? model.currentTrack?.artist ?? ""
-        let title = (args["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? model.currentTrack?.title ?? ""
-        let album = (args["album"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? model.currentTrack?.album ?? ""
-        guard !title.isEmpty else { return encodeJSON(["error": "No track specified or playing."]) }
-        let track = TrackRecord(id: "lyrics-lookup", sourceID: "lookup", title: title, artist: artist, album: album)
-        let query = LyricsLookupQuery(track: track)
+        let targetTrack = resolveLyricsTargetTrack(args: args, model: model)
+        let artist = (args["artist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? targetTrack?.artist ?? ""
+        let title = (args["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? targetTrack?.title ?? ""
+        let album = (args["album"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? targetTrack?.album ?? ""
+
+        // 1. Check Macarok's own library first (manual/pasted lyrics, embedded tags, .lrc sidecar, cache, OpenSubsonic, LRCLIB).
+        if let track = targetTrack {
+            if let result = try? await model.resolveLibraryLyrics(for: track, allowNetwork: true),
+               let document = result.document, document.hasContent {
+                let query = LyricsLookupQuery(track: track)
+                let cachedLanguages = (try? await model.performLibraryWork {
+                    try $0.cachedLyricsTranslationLanguages(for: query, sourceHash: document.translationSourceHash)
+                }) ?? []
+                var payload: [String: Any] = [
+                    "found": true,
+                    "trackID": track.id,
+                    "artist": track.artist,
+                    "title": track.title,
+                    "source": document.source.rawValue,
+                    "sourceTitle": document.source.title,
+                    "isSynced": document.isSynced,
+                    "isInstrumental": document.isInstrumental,
+                    "lineCount": document.translationSourceLines.count,
+                    "cachedTranslationLanguages": cachedLanguages,
+                    "lyrics": String(document.plainText.prefix(8_000))
+                ]
+                if document.isSynced, let lrc = document.lrcText {
+                    payload["lrcPreview"] = String(lrc.prefix(4_000))
+                }
+                return encodeJSON(payload)
+            }
+        }
+
+        // 2. Fall back to multi-strategy advanced LRCLIB search.
+        guard !title.isEmpty || !artist.isEmpty else {
+            return encodeJSON(["error": "No track specified or playing."])
+        }
+        let lookupTrack = targetTrack ?? TrackRecord(id: "lyrics-lookup", sourceID: "lookup", title: title, artist: artist, album: album)
+        let query = LyricsLookupQuery(
+            sourceID: lookupTrack.sourceID,
+            trackID: lookupTrack.id,
+            title: title,
+            artist: artist,
+            album: album,
+            duration: lookupTrack.duration
+        )
         do {
-            let candidates = try await model.lyricsResolver.search(query)
-            guard let best = candidates.first else { return encodeJSON(["found": false]) }
-            let text = String(best.document.plainText.prefix(2_500))
-            return encodeJSON(["found": true, "artist": best.artist, "title": best.title, "lyrics": text])
+            let candidates = try await model.lyricsResolver.searchAdvanced(query)
+            guard let best = candidates.first else {
+                return encodeJSON([
+                    "found": false,
+                    "artist": artist,
+                    "title": title,
+                    "trackID": targetTrack?.id ?? "",
+                    "hint": "No lyrics were found in local files or LRCLIB. Use `web_search` + `fetch_web_page` to find the lyrics on the web, then call `save_lyrics` to inject them directly into Macarok's Lyrics pane."
+                ])
+            }
+            var payload: [String: Any] = [
+                "found": true,
+                "artist": best.artist,
+                "title": best.title,
+                "album": best.album,
+                "source": best.document.source.rawValue,
+                "isSynced": best.document.isSynced,
+                "candidateCount": candidates.count,
+                "lyrics": String(best.document.plainText.prefix(8_000))
+            ]
+            if let trackID = targetTrack?.id { payload["trackID"] = trackID }
+            if best.document.isSynced, let lrc = best.document.lrcText {
+                payload["lrcPreview"] = String(lrc.prefix(4_000))
+            }
+            return encodeJSON(payload)
+        } catch {
+            return encodeJSON(["error": error.localizedDescription])
+        }
+    }
+
+    private static func executeSaveLyrics(args: [String: Any], model: AppModel) async -> String {
+        guard let lyricsText = (args["lyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !lyricsText.isEmpty else {
+            return encodeJSON(["error": "lyrics text is required."])
+        }
+        guard let track = resolveLyricsTargetTrack(args: args, model: model) else {
+            return encodeJSON(["error": "No target track found in Macarok. Play or select a track, or specify trackID."])
+        }
+        let writeToFiles = args["writeToFiles"] as? Bool ?? false
+        let openLyricsPane = args["openLyricsPane"] as? Bool ?? false
+        do {
+            let saved = try await model.saveManualLyrics(lyricsText, for: track, writeToFiles: writeToFiles)
+            if openLyricsPane {
+                model.contextMode = .lyrics
+            }
+            model.status = "Saved lyrics for “\(track.title)”."
+            return encodeJSON([
+                "ok": true,
+                "trackID": track.id,
+                "title": track.title,
+                "artist": track.artist,
+                "isSynced": saved.isSynced,
+                "lineCount": saved.translationSourceLines.count,
+                "writtenToFiles": writeToFiles,
+                "source": saved.source.rawValue
+            ])
+        } catch {
+            return encodeJSON(["error": error.localizedDescription])
+        }
+    }
+
+    private static func executeTranslateLyrics(args: [String: Any], model: AppModel) async -> String {
+        guard let targetLanguage = (args["targetLanguage"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !targetLanguage.isEmpty else {
+            return encodeJSON(["error": "targetLanguage is required (e.g. 'French', 'English', 'Spanish')."])
+        }
+        guard let track = resolveLyricsTargetTrack(args: args, model: model) else {
+            return encodeJSON(["error": "No target track found in Macarok. Play or select a track, or specify trackID."])
+        }
+        let forceRetranslate = args["forceRetranslate"] as? Bool ?? false
+        let modeRaw = (args["displayMode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "bilingual"
+        let displayMode = LyricsTranslationMode(rawValue: modeRaw) ?? .bilingual
+
+        do {
+            let result = try await model.resolveLibraryLyrics(for: track, allowNetwork: true)
+            guard let document = result.document, document.hasContent, !document.isInstrumental else {
+                return encodeJSON([
+                    "error": "No lyrics are loaded for \"\(track.title)\" yet. Find and save lyrics first with `get_lyrics` or `web_search` + `fetch_web_page` + `save_lyrics`."
+                ])
+            }
+
+            let query = LyricsLookupQuery(track: track)
+            let sourceLines = document.translationSourceLines
+            let sourceHash = document.translationSourceHash
+
+            let translation: LyricsTranslationDocument
+            if let providedLines = args["translatedLines"] as? [String], !providedLines.isEmpty {
+                var aligned = Array(repeating: "", count: sourceLines.count)
+                let nonEmpty = sourceLines.indices.filter { !sourceLines[$0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                if providedLines.count == sourceLines.count {
+                    aligned = providedLines
+                } else if providedLines.count == nonEmpty.count {
+                    for (offset, idx) in nonEmpty.enumerated() { aligned[idx] = providedLines[offset] }
+                } else {
+                    for (offset, idx) in nonEmpty.enumerated() {
+                        aligned[idx] = offset < providedLines.count ? providedLines[offset] : sourceLines[idx]
+                    }
+                }
+                translation = LyricsTranslationDocument(
+                    targetLanguage: targetLanguage,
+                    lines: aligned,
+                    sourceHash: sourceHash,
+                    providerName: "Macarok AI Assistant"
+                )
+            } else if !forceRetranslate,
+                      let cached = try? await model.performLibraryWork({
+                          try $0.cachedLyricsTranslation(for: query, targetLanguage: targetLanguage, sourceHash: sourceHash)
+                      }) {
+                translation = cached
+            } else {
+                translation = try await model.aiAssistant.translateLyricsDocument(
+                    document,
+                    targetLanguage: targetLanguage,
+                    track: track,
+                    model: model
+                )
+            }
+
+            model.settings.lyricsTranslationLanguage = targetLanguage
+            model.settings.lyricsTranslationMode = displayMode
+            try await model.saveLyricsTranslation(translation, for: track)
+            model.status = "Translated lyrics for “\(track.title)” to \(targetLanguage)."
+
+            return encodeJSON([
+                "ok": true,
+                "trackID": track.id,
+                "title": track.title,
+                "artist": track.artist,
+                "targetLanguage": translation.targetLanguage,
+                "detectedSourceLanguage": translation.detectedSourceLanguage ?? "",
+                "displayMode": displayMode.rawValue,
+                "isSynced": document.isSynced,
+                "lineCount": translation.lines.count,
+                "translatedLyrics": String(translation.translatedText.prefix(6_000))
+            ])
         } catch {
             return encodeJSON(["error": error.localizedDescription])
         }
@@ -1178,6 +1406,24 @@ enum MacarokAIToolKit {
                 ["title": r.title, "url": r.url, "snippet": r.snippet, "engine": r.engine ?? ""]
             }
             return encodeJSON(["provider": configuration.webSearchProvider.title, "count": rows.count, "results": rows])
+        } catch {
+            return encodeJSON(["error": error.localizedDescription])
+        }
+    }
+
+    private static func executeFetchWebPage(args: [String: Any], configuration: AIConfiguration) async -> String {
+        guard configuration.webSearchEnabled else { return encodeJSON(["error": "Web search is disabled in AI Parameters."]) }
+        let rawURL = (args["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let maxChars = max(500, min(24_000, args["maxCharacters"] as? Int ?? 12_000))
+        guard !rawURL.isEmpty else { return encodeJSON(["error": "url is required."]) }
+        do {
+            let page = try await webSearchClient.fetchPageText(urlString: rawURL, maxCharacters: maxChars)
+            return encodeJSON([
+                "url": page.url,
+                "title": page.title,
+                "truncated": page.truncated,
+                "text": page.text
+            ])
         } catch {
             return encodeJSON(["error": error.localizedDescription])
         }

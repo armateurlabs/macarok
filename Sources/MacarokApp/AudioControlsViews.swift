@@ -1,3 +1,4 @@
+import AVKit
 import MacarokAudio
 import MacarokCore
 import SwiftUI
@@ -54,6 +55,9 @@ struct AudioControlsPopover: View {
                     Label("Audio Output", systemImage: "hifispeaker")
                         .font(.system(size: 11, weight: .semibold))
                     Spacer()
+                    AirPlayRoutePickerButton()
+                        .frame(width: 20, height: 18)
+                        .help("Stream via AirPlay (HomePod, Apple TV, AirPlay 2 speakers)")
                     Button { model.refreshAudioOutputDevices() } label: {
                         Image(systemName: "arrow.clockwise").font(.system(size: 10))
                     }
@@ -341,4 +345,17 @@ private struct VerticalSlider: NSViewRepresentable {
         init(value: Binding<Double>) { self.value = value }
         @objc func changed(_ sender: NSSlider) { value.wrappedValue = sender.doubleValue }
     }
+}
+
+/// Native macOS AirPlay route picker for streaming directly to HomePod, Apple TV, and AirPlay 2 speakers.
+struct AirPlayRoutePickerButton: NSViewRepresentable {
+    func makeNSView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.isRoutePickerButtonBordered = false
+        picker.setRoutePickerButtonColor(.secondaryLabelColor, for: .normal)
+        picker.setRoutePickerButtonColor(.controlAccentColor, for: .active)
+        return picker
+    }
+
+    func updateNSView(_ nsView: AVRoutePickerView, context: Context) {}
 }

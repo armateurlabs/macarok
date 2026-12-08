@@ -25,19 +25,48 @@ struct LyricsPane: View {
                     }
                     HStack(spacing: 8) {
                         Button("Find Lyrics…", action: controller.openSearch).disabled(controller.isLiveRadio)
+                            .help("Search LRCLIB for lyrics")
                         Button("Edit / Paste…", action: controller.openEditor).disabled(controller.isLiveRadio)
+                            .help("Edit or paste lyrics manually (plain text or LRC)")
                         Button("Save to Files") { Task { await controller.saveToFiles() } }
                             .disabled(!controller.canSaveToFiles || controller.isSavingToFiles)
+                            .help("Write lyrics to local audio tags and .lrc sidecar")
                         if controller.isSavingToFiles { ProgressView().controlSize(.mini) }
+                        if controller.canTranslate {
+                            translateMenu
+                        }
                         Spacer(minLength: 0)
                     }.controlSize(.small)
                     HStack(spacing: 8) {
-                        if !controller.sourceLabel.isEmpty { Text(controller.sourceLabel).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
+                        if !controller.sourceLabel.isEmpty {
+                            Text(controller.hasActiveTranslation && controller.translationMode != .original
+                                 ? "\(controller.sourceLabel) · \(controller.translation?.targetLanguage ?? controller.targetLanguage)"
+                                 : controller.sourceLabel)
+                                .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                        }
                         Spacer(minLength: 0)
+                        if controller.hasActiveTranslation {
+                            Picker("Display", selection: Binding(
+                                get: { controller.translationMode },
+                                set: { controller.setTranslationMode($0) }
+                            )) {
+                                ForEach(LyricsTranslationMode.allCases) { mode in
+                                    Text(mode.title).tag(mode)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .controlSize(.mini)
+                            .frame(maxWidth: 205)
+                            .help("Switch between original, bilingual, and translated lyrics")
+                        }
                         if controller.hasSynchronizedLyrics {
                             Toggle("Auto-scroll", isOn: $autoScroll).toggleStyle(.switch).controlSize(.mini).font(.system(size: 10))
                                 .fixedSize()
                         }
+                    }
+                    if let error = controller.translationError {
+                        Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     }
                     if let notice = controller.notice { Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
@@ -47,11 +76,75 @@ struct LyricsPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .textBackgroundColor))
-        .task(id: LyricsController.requestKey(for: targetTrack)) { await controller.load(track: targetTrack) }
+        .task(id: "\(LyricsController.requestKey(for: targetTrack))#\(model.lyricsRevision)") { await controller.load(track: targetTrack) }
         .onDisappear { controller.cancel() }
         .sheet(isPresented: $controller.showsSearch) { LyricsSearchSheet(controller: controller) }
         .sheet(isPresented: $controller.showsEditor) { LyricsEditorSheet(controller: controller) }
+        .sheet(isPresented: $controller.showsCustomLanguageSheet) { LyricsCustomLanguageSheet(controller: controller) }
         .accessibilityIdentifier("lyricsPane")
+    }
+
+    private var translateMenu: some View {
+        HStack(spacing: 4) {
+            Menu {
+                Button {
+                    Task { await controller.translate(to: controller.targetLanguage, force: controller.hasActiveTranslation) }
+                } label: {
+                    Label(
+                        controller.hasActiveTranslation
+                            ? "Re-translate to \(controller.targetLanguage)"
+                            : "Translate to \(controller.targetLanguage)",
+                        systemImage: "arrow.triangle.2.circlepath"
+                    )
+                }
+                Divider()
+                Menu("Target Language (\(controller.targetLanguage))") {
+                    ForEach(LyricsController.presetLanguages, id: \.self) { lang in
+                        let isSelected = LyricsTranslationDocument.normalizedLanguageKey(lang)
+                            == LyricsTranslationDocument.normalizedLanguageKey(controller.targetLanguage)
+                        let isCached = controller.availableTranslationLanguages.contains {
+                            LyricsTranslationDocument.normalizedLanguageKey($0) == LyricsTranslationDocument.normalizedLanguageKey(lang)
+                        }
+                        Button {
+                            Task { await controller.translate(to: lang, force: false) }
+                        } label: {
+                            HStack {
+                                Text(isCached ? "\(lang) (cached)" : lang)
+                                if isSelected { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Other Language…") {
+                        controller.customLanguageInput = controller.targetLanguage
+                        controller.showsCustomLanguageSheet = true
+                    }
+                }
+                if controller.hasActiveTranslation {
+                    Divider()
+                    Button(role: .destructive) {
+                        Task { await controller.clearTranslation() }
+                    } label: {
+                        Label("Clear Translation", systemImage: "trash")
+                    }
+                }
+            } label: {
+                Label(
+                    controller.isTranslating ? "Translating…" : "Translate",
+                    systemImage: "globe"
+                )
+            } primaryAction: {
+                Task { await controller.translate(to: controller.targetLanguage, force: false) }
+            }
+            .fixedSize()
+            .disabled(controller.isTranslating)
+            .help("Translate lyrics into \(controller.targetLanguage) (click the arrow to pick another language)")
+
+            if controller.isTranslating {
+                ProgressView().controlSize(.mini)
+            }
+        }
+        .fixedSize()
     }
 
     @ViewBuilder private var lyricsContent: some View {
@@ -62,21 +155,26 @@ struct LyricsPane: View {
         case .loading:
             ProgressView("Loading lyrics…").controlSize(.small).emptyPanel()
         case .loaded:
-            if controller.hasSynchronizedLyrics { SynchronizedLyricsView(model: model, controller: controller, autoScroll: $autoScroll, timeline: model.player.timeline) }
-            else {
-                ScrollView {
-                    Text(controller.plainText.removingInvisibleControls).font(.system(size: 14)).lineSpacing(7).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(22)
-                }
+            if controller.hasSynchronizedLyrics {
+                SynchronizedLyricsView(model: model, controller: controller, autoScroll: $autoScroll, timeline: model.player.timeline)
+            } else {
+                PlainLyricsView(controller: controller)
             }
         case .notFound:
             ContentUnavailableView {
                 Label("No Lyrics Found", systemImage: "text.quote")
             } description: {
-                Text("Try a different artist or title, or paste your own lyrics.")
+                Text("Try a different artist or title, paste your own lyrics, or ask the AI Assistant to search the web.")
             } actions: {
                 Button("Find Lyrics…", action: controller.openSearch)
                 Button("Paste Lyrics…", action: controller.openEditor)
+                if model.settings.ai.enabled {
+                    Button {
+                        controller.askAIToFindLyrics()
+                    } label: {
+                        Label("Ask AI to Find Lyrics", systemImage: "sparkles")
+                    }
+                }
             }.emptyPanel()
         case .instrumental:
             ContentUnavailableView("Instrumental", systemImage: "pianokeys", description: Text("This recording is marked as instrumental."))
@@ -97,6 +195,56 @@ struct LyricsPane: View {
 
 }
 
+private struct PlainLyricsView: View {
+    @Bindable var controller: LyricsController
+
+    var body: some View {
+        ScrollView {
+            if controller.hasActiveTranslation && controller.translationMode == .translatedOnly {
+                Text((controller.translation?.translatedText ?? controller.plainText).removingInvisibleControls)
+                    .font(.system(size: 14))
+                    .lineSpacing(7)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(22)
+            } else if controller.hasActiveTranslation && controller.translationMode == .bilingual {
+                VStack(alignment: .leading, spacing: 8) {
+                    let sourceLines = controller.plainSourceLines
+                    ForEach(Array(sourceLines.enumerated()), id: \.offset) { idx, line in
+                        let cleaned = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if cleaned.isEmpty {
+                            Spacer().frame(height: 6)
+                        } else {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(line.removingInvisibleControls)
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.primary)
+                                if let translated = controller.translatedLine(at: idx),
+                                   translated.caseInsensitiveCompare(cleaned) != .orderedSame {
+                                    Text(translated.removingInvisibleControls)
+                                        .font(.system(size: 12.5))
+                                        .italic()
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(22)
+            } else {
+                Text(controller.plainText.removingInvisibleControls)
+                    .font(.system(size: 14))
+                    .lineSpacing(7)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(22)
+            }
+        }
+    }
+}
+
 private struct SynchronizedLyricsView: View {
     @Bindable var model: AppModel
     @Bindable var controller: LyricsController
@@ -109,14 +257,34 @@ private struct SynchronizedLyricsView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(controller.displayLines) { line in
-                        Text(line.text.isEmpty ? " " : line.text.removingInvisibleControls)
-                            .font(.system(size: 14, weight: activeID == line.id ? .semibold : .regular))
-                            .foregroundStyle(activeID == line.id ? Color.accentColor : Color.primary)
-                            .lineSpacing(5)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 3)
-                            .id(line.id)
+                        let isActive = activeID == line.id
+                        let translated = controller.translatedLine(at: line.id)
+                        VStack(alignment: .leading, spacing: 3) {
+                            if controller.hasActiveTranslation && controller.translationMode == .translatedOnly {
+                                Text((translated ?? line.text).isEmpty ? " " : (translated ?? line.text).removingInvisibleControls)
+                                    .font(.system(size: 14, weight: isActive ? .semibold : .regular))
+                                    .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+                                    .lineSpacing(5)
+                            } else {
+                                Text(line.text.isEmpty ? " " : line.text.removingInvisibleControls)
+                                    .font(.system(size: 14, weight: isActive ? .semibold : .regular))
+                                    .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+                                    .lineSpacing(5)
+                                if controller.hasActiveTranslation && controller.translationMode == .bilingual,
+                                   let translated,
+                                   translated.caseInsensitiveCompare(line.text.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame {
+                                    Text(translated.removingInvisibleControls)
+                                        .font(.system(size: 12.5, weight: isActive ? .medium : .regular))
+                                        .italic()
+                                        .foregroundStyle(isActive ? Color.accentColor.opacity(0.82) : Color.secondary)
+                                        .lineSpacing(3)
+                                }
+                            }
+                        }
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 3)
+                        .id(line.id)
                     }
                 }.padding(22)
             }
@@ -241,5 +409,38 @@ private struct LyricsEditorSheet: View {
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(controller.isSavingEdit)
             }
         }.padding(22).frame(width: 590, height: 480).interactiveDismissDisabled(controller.isSavingEdit)
+    }
+}
+
+private struct LyricsCustomLanguageSheet: View {
+    @Bindable var controller: LyricsController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Translate Lyrics").font(.title3.weight(.semibold))
+            Text("Enter any target language name (for example: Ukrainian, Catalan, Breton, Greek, Hindi, Esperanto).")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("Target language", text: $controller.customLanguageInput)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { apply() }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Translate") { apply() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(controller.customLanguageInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+    }
+
+    private func apply() {
+        let lang = controller.customLanguageInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !lang.isEmpty else { return }
+        dismiss()
+        Task { await controller.translate(to: lang, force: false) }
     }
 }
