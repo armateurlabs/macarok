@@ -88,7 +88,7 @@ The wolf-and-apple icon is generated from the checked-in artwork at every build.
 
 Open `Package.swift` in Xcode for development, or use `swift build` and `swift test` from the command line. The app bundle is the recommended way to run the application with its resources and macOS integration.
 
-To build a versioned disk image locally, run `./scripts/package-dmg.sh 1.0.1 3`. Tags such as `v1.0.1` trigger the GitHub Actions release workflow. See [release procedures](docs/RELEASING.md).
+To build a versioned disk image locally, run `./scripts/package-dmg.sh 1.1.0 3`. Tags such as `v1.1.0` trigger the GitHub Actions release workflow. See [release procedures](docs/RELEASING.md).
 
 ## Native application
 
@@ -122,7 +122,7 @@ Single-source browsing remains the default. All Sources combines cached indexes 
 
 Clear Playlist keeps the current entry while it is playing or opening. When paused or stopped, it empties the playlist. Command-Z and Shift-Command-Z undo and redo playlist content edits; text fields keep their own undo history. Bare Left / Right seek by five seconds per key press and continue while held; Command-Left / Command-Right remain Previous / Next by default.
 
-Radio stations have their own Stations / Favorites views and remain outside music albums and listening rankings. Direct HTTP/HTTPS streams, M3U, and PLS wrappers are supported. The player shows live metadata when provided, with explicit reconnect after disconnection; HLS is currently unsupported. Podcast search selects a publisher feed before subscribing. Last.fm is disabled until you configure your own API key and shared secret and authorize your account. See [Last.fm setup and privacy](docs/SCROBBLING.md).
+Radio stations have their own Stations / Favorites views and remain outside music albums and listening rankings. Direct HTTP/HTTPS streams, HLS (`.m3u8`), M3U, and PLS wrappers are supported. The player shows live metadata when provided, with explicit reconnect after disconnection. Podcast search selects a publisher feed before subscribing. Last.fm is disabled until you configure your own API key and shared secret and authorize your account. See [Last.fm setup and privacy](docs/SCROBBLING.md).
 
 AcoustID lookup sends a fingerprint and duration after an explicit Identify action. Whole local files are resolved through the current source bookmark, including a moved source directory or renamed explicitly opened file; individual CUE tracks use artist/album metadata search. A usable partial fingerprint can still be looked up with a separate decoding warning. The sheet reports completed lookups with matches or no recording metadata, separately from helper or service errors. Remote edits are local library overlays. Each local file replacement is atomic; an album spanning several files can be partially saved if a later file fails.
 

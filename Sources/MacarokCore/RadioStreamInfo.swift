@@ -38,7 +38,7 @@ public struct RadioStreamInfo: Sendable, Equatable {
     public var isEmpty: Bool { self == RadioStreamInfo() }
 
     /// Server defaults such as Icecast's "Unspecified description" say nothing about the station.
-    static func meaningful(_ value: String?) -> String? {
+    public static func meaningful(_ value: String?) -> String? {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
         let placeholders: Set<String> = ["-", "n/a", "na", "none", "null", "no name", "unspecified", "unspecified name",
                                          "unspecified description", "this is my server description", "stream description",

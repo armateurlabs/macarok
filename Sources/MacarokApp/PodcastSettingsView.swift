@@ -31,6 +31,14 @@ struct PodcastSettingsView: View {
                     if podcasts.isRefreshingInBackground { ProgressView().controlSize(.small) }
                 }
             }
+            Section("OPML Subscriptions") {
+                HStack(spacing: 10) {
+                    Button("Import OPML…") { model.choosePodcastsOPMLToImport() }
+                    Button("Export OPML…") { model.exportPodcastsOPML() }.disabled(shows.isEmpty)
+                }
+                Text("Import subscriptions from another podcast app or export your current shows as an OPML file.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Shows") {
                 if shows.isEmpty {
                     Text("Subscribe to a show from the Podcasts tab or Add Source.").foregroundStyle(.secondary)

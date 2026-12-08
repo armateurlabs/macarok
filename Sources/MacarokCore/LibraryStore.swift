@@ -138,6 +138,8 @@ public final class LibraryStore: @unchecked Sendable {
         PodcastStorage.registerMigration(&migrator)
         ArtistArtworkStorage.registerMigration(&migrator)
         SongLinkStorage.registerMigration(&migrator)
+        SmartPlaylistStorage.registerMigration(&migrator)
+        ListenBrainzStoreStorage.registerMigration(&migrator)
         try migrator.migrate(database)
     }
 

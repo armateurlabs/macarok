@@ -72,6 +72,8 @@ struct YouTubePane: View {
     @Bindable var model: AppModel
     @Bindable var links: SongLinksController
     @ObservedObject var player: VLCPlaybackEngine
+    @State private var copiedVideoID: String?
+    @State private var copyFeedbackTask: Task<Void, Never>?
 
     private var track: TrackRecord? { model.playingContextTrack }
     private var targetKey: [String]? { track.map { [$0.sourceID, $0.id, $0.artist, $0.title] } }
@@ -90,7 +92,7 @@ struct YouTubePane: View {
         .onAppear { follow() }
         .onChange(of: targetKey) { _, _ in follow() }
         .onChange(of: links.apiKeyRevision) { _, _ in follow(force: true) }
-        .onDisappear { links.hide() }
+        .onDisappear { copyFeedbackTask?.cancel(); links.hide() }
         .accessibilityIdentifier("youtubePane")
     }
 
@@ -182,6 +184,12 @@ struct YouTubePane: View {
             ShareButton(help: "Share this video", share: { SharePresenter.show(ShareText.video(video), from: $0) }) {
                 Label("Share…", systemImage: "square.and.arrow.up")
             }
+            Button { copyVideoLink(video) } label: {
+                Label(copiedVideoID == video.id ? "Copied" : "Copy Link",
+                      systemImage: copiedVideoID == video.id ? "checkmark" : "link")
+            }
+            .help("Copy YouTube URL to clipboard")
+            .accessibilityIdentifier("youtubeCopyLinkButton")
             Menu("Other Videos") {
                 ForEach(links.alternatives) { candidate in
                     Button(candidate.channel.isEmpty ? candidate.title : "\(candidate.title) — \(candidate.channel)") { links.choose(candidate) }
@@ -194,6 +202,18 @@ struct YouTubePane: View {
                 Button("Choose on YouTube…") { links.searchYouTube() }
             }.fixedSize()
             Spacer(minLength: 0)
+        }
+    }
+
+    private func copyVideoLink(_ video: YouTubeVideo) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(video.watchURL.absoluteString, forType: .string)
+        copiedVideoID = video.id
+        copyFeedbackTask?.cancel()
+        copyFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.8))
+            if !Task.isCancelled, copiedVideoID == video.id { copiedVideoID = nil }
         }
     }
 

@@ -67,7 +67,6 @@ struct RadioStationLabel: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(station.title).font(.system(size: 12, weight: .medium)).lineLimit(2)
                 if !station.description.isEmpty { Text(station.description).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
-                if station.isHLS { Text("HLS is not supported").font(.system(size: 10)).foregroundStyle(.secondary) }
             }
             if favoriteOverride ?? station.isFavorite { Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(.secondary) }
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -78,9 +77,9 @@ struct RadioStationActions: View {
     @Bindable var controller: RadioController
     let station: RadioStationRecord
     var body: some View {
-        Button("Play Now") { Task { await controller.addToPlaylist(station, playNow: true) } }.disabled(station.isHLS)
-        Button("Add to Active Playlist") { Task { await controller.addToPlaylist(station) } }.disabled(station.isHLS)
-        Button("Add After Current Track") { Task { await controller.addToPlaylist(station, afterCurrent: true) } }.disabled(station.isHLS)
+        Button("Play Now") { Task { await controller.addToPlaylist(station, playNow: true) } }
+        Button("Add to Active Playlist") { Task { await controller.addToPlaylist(station) } }
+        Button("Add After Current Track") { Task { await controller.addToPlaylist(station, afterCurrent: true) } }
         Divider()
         if controller.stations.first(where: { $0.id == station.id })?.isFavorite ?? station.isFavorite {
             Button("Remove from Favorites") { Task { await controller.removeFavorite(station) } }
@@ -104,7 +103,7 @@ struct AddRadioURLSheet: View {
             TextField("Station name", text: $name)
             TextField("Stream URL", text: $address, prompt: Text("https://example.com/live.mp3"))
                 .textContentType(.URL).autocorrectionDisabled()
-            Text("Use a direct stream URL, M3U, or PLS playlist.").font(.caption).foregroundStyle(.secondary)
+            Text("Use a direct stream URL, HLS (.m3u8), M3U, or PLS playlist.").font(.caption).foregroundStyle(.secondary)
             if let error = controller.errorMessage { Text(error).foregroundStyle(.red).font(.callout) }
             HStack {
                 if isAdding { ProgressView().controlSize(.small) }
@@ -186,7 +185,22 @@ struct RadioNowPlayingView: View {
                     Text(displayedTrack?.title ?? announced?.name ?? "Internet Radio").font(ContextLayout.titleFont).lineLimit(2)
                     Label(statusTitle, systemImage: statusSymbol).font(.system(size: 12)).foregroundStyle(.secondary)
                     if showsCurrentBroadcast, let title = model.radioBroadcastTitle {
-                        Text(title).font(.system(size: 13)).lineLimit(2).textSelection(.enabled)
+                        HStack(spacing: 8) {
+                            Text(title).font(.system(size: 13)).lineLimit(2).textSelection(.enabled)
+                            HStack(spacing: 4) {
+                                Button { model.copyRadioSongTitle(title) } label: { Image(systemName: "doc.on.doc") }
+                                    .help("Copy song title")
+                                Button { model.searchRadioSongInLibrary(title) } label: { Image(systemName: "magnifyingglass") }
+                                    .help("Search in Library")
+                                Button { model.openRadioSongOnYouTube(title) } label: { Image(systemName: "play.rectangle") }
+                                    .help("Search on YouTube")
+                                Button { model.openRadioSongOnWikipedia(title) } label: { Image(systemName: "book") }
+                                    .help("Search on Wikipedia")
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        }
                     }
                     if let genre { Text(genre).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2) }
                 }
@@ -203,8 +217,56 @@ struct RadioNowPlayingView: View {
                         }
                     }
                 }.font(.system(size: 12))
+
+                if !stationHistory.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Session Song History").font(.system(size: 13, weight: .semibold))
+                            Spacer()
+                            Button("Clear") {
+                                model.clearRadioSongHistory(stationID: displayedTrack?.id)
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                        ForEach(stationHistory) { entry in
+                            HStack(spacing: 8) {
+                                Text(entry.heardAt.formatted(date: .omitted, time: .shortened))
+                                    .font(.system(size: 10).monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 48, alignment: .leading)
+                                Text(entry.title)
+                                    .font(.system(size: 12))
+                                    .lineLimit(1)
+                                    .textSelection(.enabled)
+                                Spacer(minLength: 6)
+                                HStack(spacing: 6) {
+                                    Button { model.copyRadioSongTitle(entry.title) } label: { Image(systemName: "doc.on.doc") }
+                                        .help("Copy")
+                                    Button { model.searchRadioSongInLibrary(entry.title) } label: { Image(systemName: "magnifyingglass") }
+                                        .help("Search in Library")
+                                    Button { model.openRadioSongOnYouTube(entry.title) } label: { Image(systemName: "play.rectangle") }
+                                        .help("Open on YouTube")
+                                    Button { model.openRadioSongOnWikipedia(entry.title) } label: { Image(systemName: "book") }
+                                        .help("Open on Wikipedia")
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
             }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(nsColor: .textBackgroundColor))
+    }
+
+    private var stationHistory: [RadioBroadcastHistoryItem] {
+        guard let trackID = displayedTrack?.id else { return model.radioSongHistory }
+        return model.radioSongHistory.filter { $0.stationID == trackID }
     }
 
     private var eyebrow: String {
@@ -233,7 +295,7 @@ struct RadioNowPlayingView: View {
                 Button { model.reconnectRadio() } label: { Label("Reconnect", systemImage: "arrow.clockwise") }.buttonStyle(.borderedProminent)
             } else if !showsCurrentBroadcast, let station, let controller = model.radio {
                 Button { Task { await controller.addToPlaylist(station, playNow: true) } } label: { Label("Play Now", systemImage: "play.fill") }
-                    .buttonStyle(.borderedProminent).disabled(station.isHLS)
+                    .buttonStyle(.borderedProminent)
             }
             if let station, let controller = model.radio {
                 let favorite = controller.stations.first { $0.id == station.id }?.isFavorite ?? station.isFavorite
@@ -257,7 +319,8 @@ struct RadioNowPlayingView: View {
         add("Country", station?.country)
         add("Language", station?.language.localizedCapitalized)
         let codec = station?.codec.isEmpty == false ? station?.codec : announced?.contentType.map(Self.format)
-        add("Format", codec ?? (displayedTrack?.format == "RADIO" ? nil : displayedTrack?.format))
+        let formatValue = codec ?? (displayedTrack?.format == "RADIO" ? nil : displayedTrack?.format)
+        add("Format", station?.isHLS == true ? (formatValue.map { $0.localizedCaseInsensitiveContains("hls") ? $0 : "\($0) (HLS)" } ?? "HLS") : formatValue)
         let bitrate = station.flatMap { $0.bitrate > 0 ? $0.bitrate : nil } ?? announced?.bitrate
         add("Bitrate", bitrate.map { "\($0) kbps" })
         add("Sample rate", announced?.sampleRate.map { String(format: "%.1f kHz", Double($0) / 1_000) })

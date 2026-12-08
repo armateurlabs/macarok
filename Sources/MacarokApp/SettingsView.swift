@@ -1,5 +1,6 @@
 import AppKit
 import KeyboardShortcuts
+import MacarokAudio
 import MacarokCore
 import SwiftUI
 
@@ -123,6 +124,43 @@ struct SettingsView: View {
                     Button { model.cycleRepeat() } label: {
                         Label(model.settings.repeatMode.title, systemImage: model.settings.repeatMode.symbol).frame(minWidth: 85)
                     }.help("Next: \(model.settings.repeatMode.next.title)")
+                }
+                Picker("Music speed", selection: $model.settings.musicPlaybackRate) {
+                    ForEach(AppModel.playbackSpeedPresets, id: \.self) { Text(String(format: "%.2g×", $0)).tag($0) }
+                }
+                Picker("Podcast & audiobook speed", selection: $model.settings.spokenPlaybackRate) {
+                    ForEach(AppModel.playbackSpeedPresets, id: \.self) { Text(String(format: "%.2g×", $0)).tag($0) }
+                }
+            }
+            Section("Audio Processing & Output") {
+                Picker("Audio output device", selection: Binding(
+                    get: { model.settings.audioOutputDeviceUID ?? "" },
+                    set: { model.selectAudioOutputDevice($0.isEmpty ? nil : $0) }
+                )) {
+                    Text("System Default").tag("")
+                    ForEach(model.availableAudioOutputDevices) { device in
+                        Text(device.isDefault ? "\(device.name) (System Default)" : device.name).tag(device.id)
+                    }
+                }
+                Picker("ReplayGain", selection: $model.settings.replayGainMode) {
+                    ForEach(ReplayGainMode.allCases) { Text($0.title).tag($0) }
+                }.pickerStyle(.segmented)
+                if model.settings.replayGainMode != .off {
+                    HStack {
+                        Text("ReplayGain pre-amp")
+                        Slider(value: Binding(
+                            get: { Double(model.settings.replayGainPreamp) },
+                            set: { model.settings.replayGainPreamp = Float($0) }
+                        ), in: -12...12, step: 0.5)
+                        Text(String(format: "%+.1f dB", model.settings.replayGainPreamp))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 56, alignment: .trailing)
+                    }
+                    Text("Normalizes loudness using ReplayGain tags on the next loaded track.").font(.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Toggle("10-band Equalizer", isOn: $model.settings.equalizer.isEnabled)
+                    Spacer()
+                    Button("Configure Equalizer…") { model.showsEqualizer = true }
                 }
             }
             if let controller = model.podcastDownloads {

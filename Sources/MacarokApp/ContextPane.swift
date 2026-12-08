@@ -165,6 +165,9 @@ struct HomeView: View {
                             else { mostPlayedRows }
                         }
                     }
+                    if model.homeFilter == .stats {
+                        ListeningStatsView(model: model)
+                    }
                 }
                 if model.isAllSources && model.homeFilter == .all {
                     PodcastHomeSection(model: model)

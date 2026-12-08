@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import MacarokCore
+import UniformTypeIdentifiers
 
 extension AppModel {
     /// All Sources Home lists podcast episodes in their own sections, even without music.
@@ -113,5 +114,79 @@ extension AppModel {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(location, forType: .string)
         status = "Copied the feed URL."
+    }
+
+    func choosePodcastsOPMLToImport() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = ["opml", "xml"].compactMap { UTType(filenameExtension: $0) }
+        panel.prompt = "Import OPML"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await importPodcastsOPML(from: url) }
+    }
+
+    func importPodcastsOPML(from url: URL) async {
+        do {
+            let data = try Data(contentsOf: url)
+            let feeds = try PodcastOPML.parse(data)
+            guard !feeds.isEmpty else {
+                fail("No Podcasts Found", "The selected OPML file did not contain any valid podcast feed URLs.")
+                return
+            }
+            let existing = Set(sources.filter { $0.kind == .podcasts }.map { $0.location.lowercased() })
+            var imported = 0
+            var skipped = 0
+            var failures: [String] = []
+            for feed in feeds {
+                if existing.contains(feed.feedURL.absoluteString.lowercased()) {
+                    skipped += 1
+                    continue
+                }
+                status = "Importing podcast “\(feed.title)”…"
+                do {
+                    try await addPodcast(address: feed.feedURL.absoluteString)
+                    imported += 1
+                } catch {
+                    failures.append("\(feed.title): \(error.localizedDescription)")
+                }
+            }
+            var parts: [String] = []
+            if imported > 0 { parts.append("imported \(imported)") }
+            if skipped > 0 { parts.append("skipped \(skipped) existing") }
+            if !failures.isEmpty { parts.append("\(failures.count) failed") }
+            status = "OPML import: " + (parts.isEmpty ? "no changes" : parts.joined(separator: ", ")) + "."
+            if !failures.isEmpty {
+                message = AppMessage(title: "Some OPML Feeds Could Not Be Imported", detail: failures.prefix(15).joined(separator: "\n"))
+            }
+        } catch {
+            fail("Could not import OPML", error.localizedDescription)
+        }
+    }
+
+    func exportPodcastsOPML() {
+        let subscriptions: [OPMLSubscription] = sources
+            .filter { $0.kind == .podcasts }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .compactMap { source in
+                guard let url = URL(string: source.location) else { return nil }
+                return OPMLSubscription(title: source.name, feedURL: url)
+            }
+        guard !subscriptions.isEmpty else {
+            status = "No subscribed podcasts to export."
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Macarok Podcasts.opml"
+        panel.allowedContentTypes = ["opml", "xml"].compactMap { UTType(filenameExtension: $0) }
+        panel.prompt = "Export OPML"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = PodcastOPML.export(subscriptions: subscriptions)
+            try data.write(to: url, options: .atomic)
+            status = "Exported \(subscriptions.count) podcast subscriptions to OPML."
+        } catch {
+            fail("Could not export OPML", error.localizedDescription)
+        }
     }
 }

@@ -32,22 +32,39 @@ public struct PlaybackHealthSnapshot: Equatable, Sendable {
     public let readBytes: UInt64?
 }
 
-/// The timeline cursor. It has two states: running at exactly real-time rate while audio plays, or
+public struct PlaybackLiveMetadata: Equatable, Sendable {
+    public let broadcastTitle: String?
+    public let genre: String?
+    public let description: String?
+    public let codec: String?
+    public let bitrate: Int?
+    public let sampleRate: Int?
+
+    public init(broadcastTitle: String? = nil, genre: String? = nil, description: String? = nil,
+                codec: String? = nil, bitrate: Int? = nil, sampleRate: Int? = nil) {
+        self.broadcastTitle = broadcastTitle; self.genre = genre; self.description = description
+        self.codec = codec; self.bitrate = bitrate; self.sampleRate = sampleRate
+    }
+}
+
+/// The timeline cursor. It has two states: running at playback rate while audio plays, or
 /// standing still. Its position at any instant is a pure function of the system uptime.
 public struct PlaybackClock: Equatable, Sendable {
     public let position: Double
     /// `ProcessInfo.systemUptime`, which shares `CACurrentMediaTime`'s time base.
     public let uptime: TimeInterval
     public let isRunning: Bool
+    public let rate: Double
 
-    public init(position: Double, uptime: TimeInterval, isRunning: Bool) {
+    public init(position: Double, uptime: TimeInterval, isRunning: Bool, rate: Double = 1) {
         self.position = position
         self.uptime = uptime
         self.isRunning = isRunning
+        self.rate = rate.isFinite && rate > 0 ? rate : 1
     }
 
     public func position(at time: TimeInterval) -> Double {
-        isRunning ? position + max(0, time - uptime) : position
+        isRunning ? position + max(0, time - uptime) * rate : position
     }
 }
 
@@ -71,20 +88,28 @@ struct PlaybackCursor: Equatable {
     private var lastSample: Double?
     private var sampleMovedAt: TimeInterval = 0
 
-    mutating func stop(at position: Double, now: TimeInterval) {
+    mutating func stop(at position: Double, now: TimeInterval, rate: Double = 1) {
         driftSince = nil
         isStalled = false
         sampleMovedAt = now
         // A stopped clock's uptime is irrelevant; keeping it avoids republishing an unchanged cursor.
-        guard clock.isRunning || clock.position != max(0, position) else { return }
-        clock = PlaybackClock(position: max(0, position), uptime: now, isRunning: false)
+        guard clock.isRunning || clock.position != max(0, position) || clock.rate != rate else { return }
+        clock = PlaybackClock(position: max(0, position), uptime: now, isRunning: false, rate: rate)
     }
 
     /// Starts from where the cursor stands, at `time`: now, or when audio actually started.
-    mutating func run(at time: TimeInterval) {
-        guard !clock.isRunning else { return }
-        clock = PlaybackClock(position: clock.position, uptime: time, isRunning: true)
+    mutating func run(at time: TimeInterval, rate: Double = 1) {
+        guard !clock.isRunning || clock.rate != rate else { return }
+        let basePosition = clock.isRunning ? clock.position(at: time) : clock.position
+        clock = PlaybackClock(position: basePosition, uptime: time, isRunning: true, rate: rate)
         driftSince = nil
+    }
+
+    /// Rebases a running cursor when playback rate changes without causing a jump.
+    mutating func setRate(_ rate: Double, at now: TimeInterval) {
+        guard clock.rate != rate else { return }
+        let current = clock.isRunning ? clock.position(at: now) : clock.position
+        clock = PlaybackClock(position: current, uptime: now, isRunning: clock.isRunning, rate: rate)
     }
 
     /// Follows every VLC clock sample. Returns true when the clock stopped moving under a running cursor,
@@ -94,7 +119,7 @@ struct PlaybackCursor: Equatable {
         if let lastSample, abs(sample - lastSample) > 0.001 { sampleMovedAt = now; isStalled = false }
         lastSample = sample
         guard clock.isRunning, now - max(sampleMovedAt, clock.uptime) >= Self.stallTimeout else { return false }
-        stop(at: sample, now: now)
+        stop(at: sample, now: now, rate: clock.rate)
         isStalled = true
         return true
     }
@@ -107,7 +132,7 @@ struct PlaybackCursor: Equatable {
         let since = driftSince ?? now
         driftSince = since
         guard now - since >= Self.driftGrace else { return nil }
-        clock = PlaybackClock(position: max(0, sample), uptime: now, isRunning: true)
+        clock = PlaybackClock(position: max(0, sample), uptime: now, isRunning: true, rate: clock.rate)
         driftSince = nil
         return drift
     }
@@ -154,11 +179,51 @@ public final class VLCPlaybackEngine: NSObject, ObservableObject {
         }
     }
 
+    @Published public var playbackRate: Double = 1.0 {
+        didSet {
+            let bounded = min(3.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
+            if bounded != playbackRate { playbackRate = bounded; return }
+            guard playbackRate != oldValue else { return }
+            applyEffectivePlaybackRate()
+        }
+    }
+
+    public var replayGainMode: ReplayGainMode = .off
+    public var replayGainPreamp: Float = 0 {
+        didSet {
+            let bounded = min(12, max(-12, replayGainPreamp.isFinite ? replayGainPreamp : 0))
+            if bounded != replayGainPreamp { replayGainPreamp = bounded }
+        }
+    }
+
+    public var equalizerState: AudioEqualizerState = .init() {
+        didSet {
+            guard equalizerState != oldValue else { return }
+            let vlcEQ = equalizerState.isEnabled ? equalizerState.makeVLCEqualizer() : nil
+            handoff.setEqualizer(vlcEQ)
+            player?.equalizer = vlcEQ
+        }
+    }
+
+    public var audioOutputDeviceUID: String?
+
+    private var effectiveRate: Double { live ? 1.0 : playbackRate }
+
+    private func applyEffectivePlaybackRate() {
+        let rate = effectiveRate
+        handoff.setRate(Float(rate), liveOnlySkip: true)
+        if !live { player?.rate = Float(rate) }
+        let now = ProcessInfo.processInfo.systemUptime
+        cursor.setRate(rate, at: now)
+        publishCursor(now: now)
+    }
+
     public var onCompletion: (() -> Void)?
     public var onError: ((String) -> Void)?
     /// Network media stopped before its end, with the position reached. Without a handler it is reported as an error.
     public var onInterrupted: ((Double) -> Void)?
     public var onHandoff: ((UUID) -> Void)?
+    public var onLiveMetadata: ((PlaybackLiveMetadata) -> Void)?
     /// When the successor was submitted to VLC, rather than when the main actor adopted it.
     public private(set) var lastHandoffStartedAt: Date?
     public var handoffTiming: PlaybackHandoffTiming? {
@@ -199,6 +264,7 @@ public final class VLCPlaybackEngine: NSObject, ObservableObject {
     private var inFlightSeek: (target: Double, startedAt: TimeInterval)?
     private var timelineTimer: Timer?
     private var live = false
+    private var lastLiveMetadata: PlaybackLiveMetadata?
     private nonisolated let handoff = NativePlaybackHandoff()
     private static let eventConfiguration: PlaybackEventsConfiguration = {
         let configuration = PlaybackEventsConfiguration()
@@ -258,9 +324,9 @@ public final class VLCPlaybackEngine: NSObject, ObservableObject {
 
     private func reconcileCursor(startedAt: TimeInterval? = nil) {
         if cursorRuns {
-            guard !cursor.clock.isRunning else { return }
+            guard !cursor.clock.isRunning || cursor.clock.rate != effectiveRate else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            cursor.run(at: min(now, startedAt ?? now))
+            cursor.run(at: min(now, startedAt ?? now), rate: effectiveRate)
             publishCursor(now: now)
         } else if cursor.clock.isRunning {
             stopCursor()
@@ -270,7 +336,7 @@ public final class VLCPlaybackEngine: NSObject, ObservableObject {
     /// Stops the cursor where it stands, or places it at `position`.
     private func stopCursor(at position: Double? = nil) {
         let now = ProcessInfo.processInfo.systemUptime
-        cursor.stop(at: position ?? boundedToDuration(cursor.clock.position(at: now)), now: now)
+        cursor.stop(at: position ?? boundedToDuration(cursor.clock.position(at: now)), now: now, rate: effectiveRate)
         publishCursor(now: now)
     }
 
@@ -418,9 +484,9 @@ public final class VLCPlaybackEngine: NSObject, ObservableObject {
     /// A live source resumes by installing a new connection, rather than retaining old broadcast audio.
     public func pauseLive() {
         endTransition()
-        stopTimelineUpdates(); generation = UUID(); explicitlyStopped = true
+        stopTimelineUpdates(); generation = UUID(); explicitlyStopped = true; lastLiveMetadata = nil
         handoff.stopAll()
-        heldStream?.close(); heldStream = nil; player?.delegate = nil; player?.stop()
+        heldStream?.close(); heldStream = nil; player?.media?.delegate = nil; player?.delegate = nil; player?.stop()
         pendingSeek = nil; inFlightSeek = nil; setState(.paused); stopCursor(at: 0); duration = 0; isSeekable = false
     }
 
@@ -433,9 +499,11 @@ public final class VLCPlaybackEngine: NSObject, ObservableObject {
         endTransition()
         stopTimelineUpdates()
         explicitlyStopped = true
+        lastLiveMetadata = nil
         pendingSeek = nil
         inFlightSeek = nil
         handoff.stopAll()
+        player?.media?.delegate = nil
         player?.stop()
         setState(.stopped)
         stopCursor(at: 0)
@@ -532,14 +600,32 @@ public final class VLCPlaybackEngine: NSObject, ObservableObject {
             let seconds = bufferSeconds.flatMap { $0.isFinite && $0 > 0 ? min($0, 600) : nil } ?? 1
             media.addOption(":file-caching=\(Int(seconds * 1_000))")
         }
+        if !live && replayGainMode != .off {
+            media.addOption(":audio-replay-gain-mode=\(replayGainMode.vlcOption)")
+            media.addOption(":audio-replay-gain-preamp=\(String(format: "%.1f", replayGainPreamp))")
+            media.addOption(":audio-replay-gain-default=-6.0")
+            media.addOption(":audio-replay-gain-peak-protection")
+        } else {
+            media.addOption(":audio-replay-gain-mode=none")
+        }
+        if let uid = audioOutputDeviceUID, let coreAudioID = AudioOutputDevices.coreAudioID(forUID: uid) {
+            media.addOption(":auhal-audio-device=\(coreAudioID)")
+        }
         let generation = UUID()
         let currentPlayer = VLCMediaPlayer(library: Self.playbackLibrary)
         let delegate = PlaybackDelegate(owner: self, generation: generation, handoff: handoff)
+        if live && stream == nil { media.delegate = delegate }
         currentPlayer.delegate = delegate
         currentPlayer.timeChangeUpdateInterval = 0.2
         currentPlayer.minimalTimePeriod = 100_000
         currentPlayer.media = media
         currentPlayer.audio?.volume = Int32((volume * 100).rounded())
+        if equalizerState.isEnabled {
+            currentPlayer.equalizer = equalizerState.makeVLCEqualizer()
+        }
+        if !live && abs(playbackRate - 1.0) > 0.001 {
+            currentPlayer.rate = Float(playbackRate)
+        }
         return PlaybackBackend(generation: generation, token: token, player: currentPlayer, media: media,
                                delegate: delegate, stream: stream, supportsSeeking: supportsSeeking,
                                segmentStart: start, segmentEnd: end, durationHint: hint, live: live)
@@ -562,6 +648,7 @@ public final class VLCPlaybackEngine: NSObject, ObservableObject {
         heldStream = backend.stream
         streamSupportsSeeking = backend.supportsSeeking
         live = backend.live
+        lastLiveMetadata = nil
         segmentStart = backend.segmentStart
         segmentEnd = backend.segmentEnd
         durationHint = backend.durationHint
@@ -620,9 +707,15 @@ public final class VLCPlaybackEngine: NSObject, ObservableObject {
             hasStarted = true
             if playingSince == nil { playingSince = ProcessInfo.processInfo.systemUptime }
             bufferingProgress = 1
+            if !live, let player, abs(Double(player.rate) - playbackRate) > 0.01 {
+                player.rate = Float(playbackRate)
+            }
             setState(.playing)
             startTimelineUpdates()
             synchronizeTime()
+            if live && heldStream == nil, let media = player?.media {
+                publishLiveMetadata(Self.extractLiveMetadata(from: media))
+            }
         case .paused:
             stopTimelineUpdates()
             setState(.paused)
@@ -669,6 +762,49 @@ public final class VLCPlaybackEngine: NSObject, ObservableObject {
         bufferingProgress = min(1, max(0, Double(value)))
         if value < 1 && state != .paused { setState(.buffering) }
         else if hasStarted && state == .buffering { setState(.playing) }
+    }
+
+    fileprivate func receiveLiveMetadata(_ metadata: PlaybackLiveMetadata, generation: UUID) {
+        synchronizeUpcomingPlayback()
+        guard generation == self.generation, !explicitlyStopped, live, heldStream == nil else { return }
+        publishLiveMetadata(metadata)
+    }
+
+    private func publishLiveMetadata(_ metadata: PlaybackLiveMetadata) {
+        guard metadata != lastLiveMetadata else { return }
+        lastLiveMetadata = metadata
+        onLiveMetadata?(metadata)
+    }
+
+    nonisolated static func extractLiveMetadata(from media: VLCMedia) -> PlaybackLiveMetadata {
+        func nonEmpty(_ text: String?) -> String? {
+            guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+            return trimmed
+        }
+        let meta = media.metaData
+        let url = media.url
+        let nowPlaying = nonEmpty(meta.nowPlaying)
+        let artist = nonEmpty(meta.artist)
+        let rawTitle = nonEmpty(meta.title)
+        let title = rawTitle.flatMap { value -> String? in
+            if let url, value == url.absoluteString || value == url.lastPathComponent { return nil }
+            return value
+        }
+        let broadcastTitle: String?
+        if let nowPlaying {
+            broadcastTitle = nowPlaying
+        } else if let artist, let title {
+            broadcastTitle = "\(artist) - \(title)"
+        } else {
+            broadcastTitle = nil
+        }
+        let track = media.audioTracks.first
+        let codec = track.flatMap { nonEmpty($0.codecName()) }
+        let bitrate = track.flatMap { $0.bitrate > 0 ? Int($0.bitrate / 1_000) : nil }
+        let sampleRate = track?.audio.flatMap { $0.rate > 0 ? Int($0.rate) : nil }
+        return PlaybackLiveMetadata(broadcastTitle: broadcastTitle, genre: nonEmpty(meta.genre),
+                                    description: nonEmpty(meta.metaDescription),
+                                    codec: codec, bitrate: bitrate, sampleRate: sampleRate)
     }
 
     private func synchronizeTime() {
@@ -825,6 +961,7 @@ private final class PlaybackBackend: @unchecked Sendable {
     deinit { NativePlayerReaper.release(player) }
 
     func retire() {
+        media.delegate = nil
         player.delegate = nil
         player.stop()
         stream?.close()
@@ -931,6 +1068,22 @@ private final class NativePlaybackHandoff: @unchecked Sendable {
         for player in players { player.audio?.volume = value }
     }
 
+    func setEqualizer(_ equalizer: VLCAudioEqualizer?) {
+        lock.lock()
+        let players = [active?.backend.player, upcoming?.player].compactMap { $0 }
+        lock.unlock()
+        for player in players { player.equalizer = equalizer }
+    }
+
+    func setRate(_ rate: Float, liveOnlySkip: Bool) {
+        lock.lock()
+        var targets: [VLCMediaPlayer] = []
+        if let active, !(liveOnlySkip && active.backend.live) { targets.append(active.backend.player) }
+        if let upcoming, !(liveOnlySkip && upcoming.live) { targets.append(upcoming.player) }
+        lock.unlock()
+        for player in targets { player.rate = rate }
+    }
+
     func received(_ state: VLCMediaPlayerState, generation: UUID) {
         switch state {
         case .playing:
@@ -991,7 +1144,7 @@ private final class NativePlaybackHandoff: @unchecked Sendable {
     }
 }
 
-private final class PlaybackDelegate: NSObject, VLCMediaPlayerDelegate {
+private final class PlaybackDelegate: NSObject, VLCMediaPlayerDelegate, VLCMediaDelegate {
     weak var owner: VLCPlaybackEngine?
     let generation: UUID
     private weak var handoff: NativePlaybackHandoff?
@@ -1017,5 +1170,10 @@ private final class PlaybackDelegate: NSObject, VLCMediaPlayerDelegate {
 
     func mediaPlayerLengthChanged(_ length: Int64) {
         Task { @MainActor [weak owner, generation] in owner?.receiveTime(generation: generation) }
+    }
+
+    func mediaMetaDataDidChange(_ aMedia: VLCMedia) {
+        let metadata = VLCPlaybackEngine.extractLiveMetadata(from: aMedia)
+        Task { @MainActor [weak owner, generation] in owner?.receiveLiveMetadata(metadata, generation: generation) }
     }
 }

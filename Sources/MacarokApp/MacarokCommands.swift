@@ -1,5 +1,6 @@
 import AppKit
 import KeyboardShortcuts
+import MacarokAudio
 import MacarokCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -26,6 +27,10 @@ struct MacarokCommands: Commands {
             Button("Import Playlist…") { choosePlaylist() }
             Button("Save Active Playlist…", action: model.savePlaylist).keyboardShortcut("s")
             Button("Export Active Playlist…", action: model.exportPlaylist).disabled(model.queue.isEmpty)
+            Divider()
+            Button("Import Podcasts (OPML)…") { model.choosePodcastsOPMLToImport() }
+            Button("Export Podcasts (OPML)…") { model.exportPodcastsOPML() }
+                .disabled(!model.sources.contains { $0.kind == .podcasts })
         }
         CommandMenu("Playback") {
             Button("Play / Pause", action: model.togglePlayback).keyboardShortcut(model.menuShortcut("playPause"))
@@ -40,6 +45,63 @@ struct MacarokCommands: Commands {
                 Text("None").tag(RepeatMode.none)
                 Text("Playlist").tag(RepeatMode.playlist)
                 Text("Track").tag(RepeatMode.track)
+            }
+            Toggle("Stop After Current Track", isOn: Binding(
+                get: { model.currentQueueID != nil && model.stopAfterQueueID == model.currentQueueID },
+                set: { _ in model.toggleStopAfterCurrentTrack() }
+            )).disabled(model.currentQueueID == nil)
+            Menu("Playback Speed") {
+                ForEach(AppModel.playbackSpeedPresets, id: \.self) { rate in
+                    Button {
+                        model.activePlaybackRate = rate
+                    } label: {
+                        if abs(model.activePlaybackRate - rate) < 0.01 {
+                            Label(String(format: "%.2g×", rate), systemImage: "checkmark")
+                        } else {
+                            Text(String(format: "%.2g×", rate))
+                        }
+                    }
+                }
+            }.disabled(model.currentIsRadio)
+            Menu("Sleep Timer") {
+                Button("Off") { model.cancelSleepTimer() }
+                Divider()
+                ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                    Button("\(minutes) Minutes") { model.setSleepTimer(.minutes(minutes)) }
+                }
+                Divider()
+                Button("End of Current Track") { model.setSleepTimer(.endOfTrack) }
+                Button("End of Current Album") { model.setSleepTimer(.endOfAlbum) }
+            }
+            Divider()
+            Button("Equalizer…") { model.showsEqualizer = true }
+            Picker("ReplayGain", selection: $model.settings.replayGainMode) {
+                ForEach(ReplayGainMode.allCases) { Text($0.title).tag($0) }
+            }
+            Menu("Audio Output") {
+                Button {
+                    model.selectAudioOutputDevice(nil)
+                } label: {
+                    if model.settings.audioOutputDeviceUID == nil {
+                        Label("System Default", systemImage: "checkmark")
+                    } else {
+                        Text("System Default")
+                    }
+                }
+                if !model.availableAudioOutputDevices.isEmpty { Divider() }
+                ForEach(model.availableAudioOutputDevices) { device in
+                    Button {
+                        model.selectAudioOutputDevice(device.id)
+                    } label: {
+                        if model.settings.audioOutputDeviceUID == device.id {
+                            Label(device.name, systemImage: "checkmark")
+                        } else {
+                            Text(device.name)
+                        }
+                    }
+                }
+                Divider()
+                Button("Refresh Devices") { model.refreshAudioOutputDevices() }
             }
             Divider()
             Button("Clear Active Playlist", action: model.clearQueue).disabled(model.queue.isEmpty)
@@ -61,6 +123,18 @@ struct MacarokCommands: Commands {
             Menu("Saved Playlists") {
                 if model.playlists.isEmpty { Text("No saved playlists") }
                 ForEach(model.playlists) { playlist in Button(playlist.name) { model.loadSavedPlaylist(playlist) } }
+            }
+            Menu("Smart Playlists") {
+                Button("Manage Smart Playlists…") { model.showsSmartPlaylists = true }
+                if !model.smartPlaylists.isEmpty {
+                    Divider()
+                    ForEach(model.smartPlaylists) { playlist in
+                        Button(playlist.name) { model.loadSmartPlaylist(playlist, replace: true, play: true) }
+                    }
+                }
+            }
+            if !model.openSubsonicSources.isEmpty {
+                Button("OpenSubsonic Playlists & Stars…") { model.showsOpenSubsonicSync = true }
             }
         }
         CommandMenu("Track") {

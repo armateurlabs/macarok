@@ -80,14 +80,30 @@ final class LiveRadioStreamTests: XCTestCase {
         XCTAssertTrue(titles.values.isEmpty)
     }
 
-    func testMalformedICYAndHLSHeadersAreRejectedBeforeDecoding() async throws {
-        for headers in [["icy-metaint":"invalid"], ["icy-metaint":"0"], ["icy-metaint":"16777217"], ["Content-Type":"application/vnd.apple.mpegurl"]] {
+    func testMalformedICYHeadersFailAndPlaylistHeadersSignalRedirectBeforeDecoding() async throws {
+        for headers in [["icy-metaint":"invalid"], ["icy-metaint":"0"], ["icy-metaint":"16777217"]] {
             let fixture = LiveHTTPFixture(routes: ["/live": .init(data: Data("not audio".utf8), headers: headers)])
             let stream = BufferedHTTPInputStream(url: fixture.url("/live"), transport: fixture.transport, live: true)
             stream.open()
             let result = try await read(stream, count: 1)
             XCTAssertEqual(result.count, -1)
             XCTAssertNotNil(stream.streamError)
+            XCTAssertNil(stream.detectedPlaylistRedirect)
+            stream.close(); fixture.close()
+        }
+
+        for (contentType, expectedHLS) in [("application/vnd.apple.mpegurl", true), ("audio/x-mpegurl", false)] {
+            let fixture = LiveHTTPFixture(routes: ["/live": .init(data: Data("#EXTM3U\n".utf8), headers: ["Content-Type": contentType])])
+            let captured = LockedRedirect()
+            let stream = BufferedHTTPInputStream(url: fixture.url("/live"), transport: fixture.transport, live: true,
+                                                 onPlaylistRedirect: { captured.set($0) })
+            stream.open()
+            let result = try await read(stream, count: 1)
+            XCTAssertEqual(result.count, -1)
+            XCTAssertNotNil(stream.streamError)
+            let expected = LivePlaylistRedirect(url: fixture.url("/live"), isHLS: expectedHLS)
+            XCTAssertEqual(stream.detectedPlaylistRedirect, expected)
+            XCTAssertEqual(captured.value, expected)
             stream.close(); fixture.close()
         }
     }
@@ -99,23 +115,42 @@ final class LiveRadioStreamTests: XCTestCase {
         ])
         defer { fixture.close() }
         let resolved = try await RadioStreamResolver.resolve(fixture.url("/start.m3u"), transport: fixture.transport)
-        XCTAssertEqual(resolved, fixture.url("/audio.mp3"))
+        XCTAssertEqual(resolved, ResolvedRadioStream(url: fixture.url("/audio.mp3"), kind: .direct))
         XCTAssertEqual(fixture.requests.compactMap { $0.url?.path }, ["/start.m3u", "/sub/list.pls"])
     }
 
-    func testResolverRejectsLoopsHLSUnsafeEntriesAndOversizedWrappers() async throws {
+    func testResolverResolvesHLSPlaylistsWrappersAndKnownHLSStreams() async throws {
+        let fixture = LiveHTTPFixture(routes: [
+            "/hls.m3u": .text("#EXTM3U\n#EXT-X-TARGETDURATION:6\nsegment.ts\n"),
+            "/wrap.pls": .text("[playlist]\nFile1=sub/live.m3u8\nNumberOfEntries=1\n"),
+            "/header-hls": .init(data: Data("#EXTM3U\n".utf8), headers: ["Content-Type": "application/vnd.apple.mpegurl"])
+        ])
+        defer { fixture.close() }
+        let directM3U8 = try await RadioStreamResolver.resolve(fixture.url("/live.m3u8"), transport: fixture.transport)
+        XCTAssertEqual(directM3U8, ResolvedRadioStream(url: fixture.url("/live.m3u8"), kind: .hls))
+        let knownHLS = try await RadioStreamResolver.resolve(fixture.url("/stream"), transport: fixture.transport, knownHLS: true)
+        XCTAssertEqual(knownHLS, ResolvedRadioStream(url: fixture.url("/stream"), kind: .hls))
+        XCTAssertTrue(fixture.requests.isEmpty, "Direct .m3u8 and known-HLS streams should not be pre-fetched.")
+
+        let hlsInM3U = try await RadioStreamResolver.resolve(fixture.url("/hls.m3u"), transport: fixture.transport)
+        XCTAssertEqual(hlsInM3U, ResolvedRadioStream(url: fixture.url("/hls.m3u"), kind: .hls))
+        let wrappedHLS = try await RadioStreamResolver.resolve(fixture.url("/wrap.pls"), transport: fixture.transport)
+        XCTAssertEqual(wrappedHLS, ResolvedRadioStream(url: fixture.url("/sub/live.m3u8"), kind: .hls))
+        let inspectedHLS = try await RadioStreamResolver.resolve(fixture.url("/header-hls"), transport: fixture.transport, inspectAsPlaylist: true)
+        XCTAssertEqual(inspectedHLS, ResolvedRadioStream(url: fixture.url("/header-hls"), kind: .hls))
+    }
+
+    func testResolverRejectsLoopsUnsafeEntriesAndOversizedWrappers() async throws {
         let fixture = LiveHTTPFixture(routes: [
             "/loop.m3u": .text("loop.m3u"),
-            "/hls.m3u": .text("#EXTM3U\n#EXT-X-TARGETDURATION:6\nsegment.ts\n"),
             "/unsafe.pls": .text("[playlist]\nFile1=file:///private/audio.mp3\nFile2=https://user:secret@music.invalid/live\n"),
             "/large.m3u": .init(data: Data(repeating: 65, count: 1024 * 1024 + 1))
         ])
         defer { fixture.close() }
-        for path in ["/loop.m3u", "/hls.m3u", "/unsafe.pls", "/large.m3u", "/live.m3u8"] {
+        for path in ["/loop.m3u", "/unsafe.pls", "/large.m3u"] {
             do { _ = try await RadioStreamResolver.resolve(fixture.url(path), transport: fixture.transport); XCTFail("Accepted unsupported wrapper: \(path)") }
             catch is RadioError { }
         }
-        XCTAssertFalse(fixture.requests.contains { $0.url?.path == "/live.m3u8" })
     }
 
     func testResolverOverallDeadlineCancelsATricklingWrapper() async throws {
@@ -159,6 +194,13 @@ private final class LiveTitles: @unchecked Sendable {
     private var stored: [String] = []
     var values: [String] { lock.lock(); defer { lock.unlock() }; return stored }
     func append(_ value: String) { lock.lock(); stored.append(value); lock.unlock() }
+}
+
+private final class LockedRedirect: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: LivePlaylistRedirect?
+    var value: LivePlaylistRedirect? { lock.lock(); defer { lock.unlock() }; return stored }
+    func set(_ redirect: LivePlaylistRedirect) { lock.lock(); stored = redirect; lock.unlock() }
 }
 
 private final class LiveHTTPFixture: @unchecked Sendable {

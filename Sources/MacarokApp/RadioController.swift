@@ -7,13 +7,19 @@ final class RadioController {
     private weak var model: AppModel?
     @ObservationIgnored private let directory: RadioBrowserClient
     @ObservationIgnored private var searchTask: Task<[RadioStationRecord], Error>?
+    @ObservationIgnored private var facetTask: Task<Void, Never>?
     @ObservationIgnored private var searchID = UUID()
-    var query = ""
-    var country = ""
-    var language = ""
-    var tags = ""
+    var filter = RadioSearchFilter()
+    var query: String {
+        get { filter.query }
+        set { filter.query = newValue }
+    }
+    private(set) var facets: RadioFacetCatalog = .fallback
+    private(set) var isLoadingFacets = false
+    private(set) var hasLoadedFacets = false
     private(set) var results: [RadioStationRecord] = []
     private(set) var stations: [RadioStationRecord] = []
+    private(set) var favoriteStationIDs: Set<String> = []
     private(set) var isSearching = false
     var errorMessage: String?
 
@@ -27,13 +33,34 @@ final class RadioController {
         catch { errorMessage = error.localizedDescription }
     }
 
+    func preloadFacets() async {
+        guard !hasLoadedFacets, !isLoadingFacets else { return }
+        isLoadingFacets = true
+        let directory = directory
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self { self.isLoadingFacets = false; self.facetTask = nil }
+            }
+            if let loaded = try? await directory.loadFacets(), !Task.isCancelled, let self {
+                self.facets = loaded
+                self.hasLoadedFacets = true
+            }
+        }
+        facetTask = task
+        await task.value
+    }
+
+    func clearFilters() {
+        filter.clearFilters()
+    }
+
     func cancelSearch() { searchTask?.cancel(); searchTask = nil; searchID = UUID(); isSearching = false }
 
     func search() async {
         cancelSearch()
         let id = UUID(); searchID = id; isSearching = true; errorMessage = nil
-        let directory = directory, query = query, country = country, language = language, tags = tags
-        let task = Task { try await directory.search(query: query, country: country, language: language, tags: tags) }
+        let directory = directory, activeFilter = filter, catalog = facets
+        let task = Task { try await directory.search(activeFilter, catalog: catalog) }
         searchTask = task
         do {
             let values = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
@@ -54,7 +81,6 @@ final class RadioController {
     }
 
     func addToPlaylist(_ station: RadioStationRecord, playNow: Bool = false, afterCurrent: Bool = false) async {
-        guard !station.isHLS else { errorMessage = RadioError.unsupportedHLS.localizedDescription; return }
         guard await persist(station, favorite: nil, selectSource: false), let model else { return }
         let track = stations.first(where: { $0.id == station.id })?.track ?? station.track
         if afterCurrent { model.addAfterCurrent([track]) }
@@ -64,8 +90,8 @@ final class RadioController {
     func addURL(name: String, address: String, favorite: Bool = true, playNow: Bool = false) async {
         do {
             let url = try RadioError.validatedURL(address)
-            guard url.pathExtension.lowercased() != "m3u8" else { throw RadioError.unsupportedHLS }
-            let value = RadioStationRecord(name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? url.host ?? "Radio Station" : name.trimmingCharacters(in: .whitespacesAndNewlines), streamURL: url.absoluteString)
+            let value = RadioStationRecord(name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? url.host ?? "Radio Station" : name.trimmingCharacters(in: .whitespacesAndNewlines),
+                                           streamURL: url.absoluteString, isHLS: url.pathExtension.lowercased() == "m3u8")
             if await persist(value, favorite: favorite, selectSource: true), playNow { await addToPlaylist(value, playNow: true) }
         } catch { errorMessage = error.localizedDescription }
     }
@@ -87,6 +113,7 @@ final class RadioController {
 
     private func updateFavoriteResults() {
         let favorites = Set(stations.filter(\.isFavorite).map(\.id))
+        favoriteStationIDs = favorites
         for index in results.indices { results[index].isFavorite = favorites.contains(results[index].id) }
     }
 

@@ -48,7 +48,7 @@ Directory search is provided by [Radio Browser](https://www.radio-browser.info).
 
 The Internet Radio library has **Stations** and **Favorites** views. Saved stations remain separate from music albums, artists, play counts, and rankings. In All Sources, Home shows Radio Favorites as a separate section.
 
-Direct streams and M3U/PLS playlist wrappers are supported. HLS streams are marked unsupported and cannot be played. Live radio has no seekable timeline or fixed duration. Station-provided broadcast metadata appears in the player when available. Pausing closes the live connection; resuming reconnects to the live stream. If a station disconnects, choose **Reconnect** rather than relying on automatic retry.
+Direct streams, HLS (`.m3u8`) streams, and M3U/PLS playlist wrappers are supported. Live radio has no seekable timeline or fixed duration. Station-provided broadcast metadata appears in the player when available. Pausing closes the live connection; resuming reconnects to the live stream. If a station disconnects, choose **Reconnect** rather than relying on automatic retry.
 
 Playing a station shows its page in the center panel, laid out like artist and album pages; the Context, Lyrics, Wikipedia, and metadata views do not apply to radio and are hidden. The page shows the station's logo, the track currently announced, its genres, and **Play Now** or **Reconnect**, **Favorites**, and **Website** buttons. Details come from the Radio Browser listing when the station has one; what the stream announces in its `icy-*` headers (name, description, genre, website, bitrate, sample rate) fills the gaps, and the stream's host is always shown.
 
@@ -100,7 +100,7 @@ Availability, recording rights, and descriptions are provided by the Internet Ar
 | Local files | Indexed library and playback |
 | OpenSubsonic / Navidrome | Cached library, original-quality playback, source-specific authentication and certificate trust |
 | Bandcamp | OpenSubsonic preset with generated account credentials |
-| Internet Radio / Radio Browser | Saved stations, favorites, directory search, direct streams and M3U/PLS wrappers; HLS unsupported |
+| Internet Radio / Radio Browser | Saved stations, favorites, directory search, direct streams, HLS streams, and M3U/PLS wrappers |
 | Podcasts / Podcast Index / Apple Podcasts | Feed subscription, streaming and explicit episode downloads; directories provide discovery |
 | Internet Archive: Live Music Archive / LibriVox | On-demand browsing with a local cache, saved items, FLAC or MP3 streaming, audiobook resume and chapter downloads |
 | Last.fm | Optional scrobbling; see [setup and privacy](SCROBBLING.md) |

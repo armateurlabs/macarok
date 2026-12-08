@@ -108,6 +108,15 @@ public struct RemoteFolder: Identifiable, Sendable, Equatable {
     public var name: String
 }
 
+public struct RemotePlaylist: Identifiable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var songCount: Int
+    public var duration: Double
+    public var owner: String?
+    public var comment: String?
+}
+
 public struct RemoteDirectoryEntry: Identifiable, Sendable, Equatable {
     public var id: String
     public var title: String
@@ -358,8 +367,76 @@ public struct OpenSubsonicClient: Sendable {
         _ = try await request("scrobble", parameters: ["id": songID, "submission": String(submission), "time": String(Int64(date.timeIntervalSince1970 * 1000))])
     }
 
+    public func playlists() async throws -> [RemotePlaylist] {
+        let response = try await request("getPlaylists")
+        let container = response["playlists"] as? [String: Any] ?? [:]
+        return (container["playlist"] as? [[String: Any]] ?? []).compactMap { value in
+            guard let id = string(value["id"]) else { return nil }
+            return RemotePlaylist(
+                id: id,
+                name: string(value["name"]) ?? "Untitled Playlist",
+                songCount: integer(value["songCount"]) ?? 0,
+                duration: (value["duration"] as? NSNumber)?.doubleValue ?? 0,
+                owner: string(value["owner"]),
+                comment: string(value["comment"])
+            )
+        }
+    }
+
+    public func playlistTracks(id: String) async throws -> [RemoteTrack] {
+        let response = try await request("getPlaylist", parameters: ["id": id])
+        let playlist = response["playlist"] as? [String: Any] ?? [:]
+        return (playlist["entry"] as? [[String: Any]] ?? []).compactMap { parseTrack($0) }
+    }
+
+    @discardableResult
+    public func createPlaylist(name: String, songIDs: [String]) async throws -> RemotePlaylist? {
+        let base = try endpointURL("createPlaylist", parameters: ["name": name])
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { throw SourceNetworkError.invalidURL }
+        var items = components.queryItems ?? []
+        for songID in songIDs {
+            items.append(URLQueryItem(name: "songId", value: songID))
+        }
+        components.queryItems = items
+        guard let url = components.url else { throw SourceNetworkError.invalidURL }
+        let response = try await request(url: url)
+        guard let value = response["playlist"] as? [String: Any], let id = string(value["id"]) else { return nil }
+        return RemotePlaylist(
+            id: id,
+            name: string(value["name"]) ?? name,
+            songCount: integer(value["songCount"]) ?? songIDs.count,
+            duration: (value["duration"] as? NSNumber)?.doubleValue ?? 0,
+            owner: string(value["owner"]),
+            comment: string(value["comment"])
+        )
+    }
+
+    public func star(songID: String) async throws {
+        _ = try await request("star", parameters: ["id": songID])
+    }
+
+    public func unstar(songID: String) async throws {
+        _ = try await request("unstar", parameters: ["id": songID])
+    }
+
+    public func starredSongIDs() async throws -> Set<String> {
+        let response = try await request("getStarred2")
+        let starred = response["starred2"] as? [String: Any] ?? [:]
+        let songs = starred["song"] as? [[String: Any]] ?? []
+        return Set(songs.compactMap { string($0["id"]) })
+    }
+
+    public func setRating(songID: String, rating: Int) async throws {
+        let clamped = min(5, max(0, rating))
+        _ = try await request("setRating", parameters: ["id": songID, "rating": String(clamped)])
+    }
+
     private func request(_ endpoint: String, parameters: [String: String] = [:]) async throws -> [String: Any] {
-        var request = URLRequest(url: try endpointURL(endpoint, parameters: parameters))
+        try await request(url: try endpointURL(endpoint, parameters: parameters))
+    }
+
+    private func request(url: URL) async throws -> [String: Any] {
+        var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, _) = try await transport.data(for: request)
         let json = try JSONSerialization.jsonObject(with: data)

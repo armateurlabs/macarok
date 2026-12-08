@@ -93,6 +93,6 @@ Live MusicBrainz results, identification of personal recordings, and personal Op
 - Recording fingerprint identification supports whole local files. Individual CUE tracks and remote streams use metadata search instead.
 - Servers that compress byte-range responses or cap an open-ended range before EOF fail explicitly; automatic stitching of such ranges is not implemented.
 - Gapless playback is optional. Crossfade, dedicated commercial-service connectors, and direct cloud-storage integration are outside this iteration. All Sources unifies presentation while retaining separate stored copies and origin references.
-- Internet radio supports direct HTTP/HTTPS streams and M3U/PLS wrappers; HLS is unsupported. Live radio has no seeking or saved resume offset and uses explicit reconnection after a disconnect. Radio remains outside music rankings and Last.fm scrobbling.
+- Internet radio supports direct HTTP/HTTPS streams, HLS streams, and M3U/PLS wrappers. Live radio has no seeking or saved resume offset and uses explicit reconnection after a disconnect. Radio remains outside music rankings and Last.fm scrobbling.
 - Dedicated Qobuz, Deezer, and Spotify playback connectors are unavailable. Bandcamp uses its OpenSubsonic preset rather than a separate proprietary playback connector.
 - Release DMGs currently target Apple Silicon and macOS 14 or later. The application is ad-hoc signed without Apple notarization.

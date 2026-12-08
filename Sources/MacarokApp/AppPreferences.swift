@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import KeyboardShortcuts
+import MacarokAudio
 import MacarokCore
 
 enum Appearance: String, Codable, CaseIterable, Identifiable {
@@ -8,6 +9,14 @@ enum Appearance: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String { rawValue.capitalized }
     var colorScheme: ColorScheme? { self == .system ? nil : self == .dark ? .dark : .light }
+
+    func isEffectivelyDark(systemColorScheme: ColorScheme) -> Bool {
+        self == .dark || (self == .system && systemColorScheme == .dark)
+    }
+
+    func toggled(systemColorScheme: ColorScheme) -> Appearance {
+        isEffectivelyDark(systemColorScheme: systemColorScheme) ? .light : .dark
+    }
 }
 
 enum RepeatMode: String, Codable, CaseIterable {
@@ -44,7 +53,7 @@ enum CenterPage: String, CaseIterable, Identifiable {
 }
 
 enum HomeFilter: String, CaseIterable, Identifiable {
-    case all, recentlyAdded, recentlyPlayed, mostPlayed
+    case all, recentlyAdded, recentlyPlayed, mostPlayed, stats
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -52,6 +61,7 @@ enum HomeFilter: String, CaseIterable, Identifiable {
         case .recentlyAdded: "Recently added"
         case .recentlyPlayed: "Recently played"
         case .mostPlayed: "Most played"
+        case .stats: "Stats"
         }
     }
 }
@@ -110,6 +120,14 @@ struct AppPreferences: Codable {
     var archiveQuality: ArchiveAudioQuality = .high
     /// Seconds between automatic podcast feed refreshes; 0 turns them off.
     var podcastRefreshInterval: TimeInterval = 3600
+    var replayGainMode: ReplayGainMode = .off
+    var replayGainPreamp: Float = 0
+    var equalizer = AudioEqualizerState()
+    var customEqualizerPresets: [AudioEqualizerPreset] = []
+    var musicPlaybackRate: Double = 1.0
+    var spokenPlaybackRate: Double = 1.0
+    var audioOutputDeviceUID: String? = nil
+    var openSubsonicSyncStars = false
     var buffer: Double? { customBuffer ? min(120, max(1, bufferSeconds)) : nil }
 
     init() {}
@@ -120,6 +138,8 @@ struct AppPreferences: Codable {
         case playlistAlbumGroups = "showPlaylistAlbumGroups"
         case playlistShowsSources = "showPlaylistSources"
         case similarMixFollow, archiveQuality, podcastRefreshInterval
+        case replayGainMode, replayGainPreamp, equalizer, customEqualizerPresets
+        case musicPlaybackRate, spokenPlaybackRate, audioOutputDeviceUID, openSubsonicSyncStars
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -140,6 +160,14 @@ struct AppPreferences: Codable {
         similarMixFollow = (try? values.decodeIfPresent(SimilarMixFollow.self, forKey: .similarMixFollow)) ?? .blend
         archiveQuality = (try? values.decodeIfPresent(ArchiveAudioQuality.self, forKey: .archiveQuality)) ?? .high
         podcastRefreshInterval = max(0, (try? values.decodeIfPresent(TimeInterval.self, forKey: .podcastRefreshInterval)) ?? 3600)
+        replayGainMode = (try? values.decodeIfPresent(ReplayGainMode.self, forKey: .replayGainMode)) ?? .off
+        replayGainPreamp = min(12, max(-12, (try? values.decodeIfPresent(Float.self, forKey: .replayGainPreamp)) ?? 0))
+        equalizer = (try? values.decodeIfPresent(AudioEqualizerState.self, forKey: .equalizer)) ?? AudioEqualizerState()
+        customEqualizerPresets = (try? values.decodeIfPresent([AudioEqualizerPreset].self, forKey: .customEqualizerPresets)) ?? []
+        musicPlaybackRate = min(3.0, max(0.5, (try? values.decodeIfPresent(Double.self, forKey: .musicPlaybackRate)) ?? 1.0))
+        spokenPlaybackRate = min(3.0, max(0.5, (try? values.decodeIfPresent(Double.self, forKey: .spokenPlaybackRate)) ?? 1.0))
+        audioOutputDeviceUID = try? values.decodeIfPresent(String.self, forKey: .audioOutputDeviceUID)
+        openSubsonicSyncStars = (try? values.decodeIfPresent(Bool.self, forKey: .openSubsonicSyncStars)) ?? false
     }
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -158,6 +186,14 @@ struct AppPreferences: Codable {
         try values.encode(similarMixFollow, forKey: .similarMixFollow)
         try values.encode(archiveQuality, forKey: .archiveQuality)
         try values.encode(podcastRefreshInterval, forKey: .podcastRefreshInterval)
+        try values.encode(replayGainMode, forKey: .replayGainMode)
+        try values.encode(replayGainPreamp, forKey: .replayGainPreamp)
+        try values.encode(equalizer, forKey: .equalizer)
+        try values.encode(customEqualizerPresets, forKey: .customEqualizerPresets)
+        try values.encode(musicPlaybackRate, forKey: .musicPlaybackRate)
+        try values.encode(spokenPlaybackRate, forKey: .spokenPlaybackRate)
+        try values.encodeIfPresent(audioOutputDeviceUID, forKey: .audioOutputDeviceUID)
+        try values.encode(openSubsonicSyncStars, forKey: .openSubsonicSyncStars)
     }
 
     static func load() -> Self {

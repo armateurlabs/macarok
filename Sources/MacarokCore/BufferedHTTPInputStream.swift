@@ -26,6 +26,15 @@ public struct StreamBufferSnapshot: Sendable {
     }
 }
 
+public struct LivePlaylistRedirect: Equatable, Sendable {
+    public let url: URL
+    public let isHLS: Bool
+    public init(url: URL, isHLS: Bool) {
+        self.url = url
+        self.isHLS = isHLS
+    }
+}
+
 /// A seekable byte stream for libVLC using the same transport and certificate policy as its source.
 /// The decoder's reader thread can block; HTTP production and certificate approval stay asynchronous.
 public final class BufferedHTTPInputStream: InputStream, @unchecked Sendable {
@@ -34,6 +43,8 @@ public final class BufferedHTTPInputStream: InputStream, @unchecked Sendable {
     private let live: Bool
     private let onTitle: (@Sendable (String) -> Void)?
     private let onStationInfo: (@Sendable (RadioStreamInfo) -> Void)?
+    private let onPlaylistRedirect: (@Sendable (LivePlaylistRedirect) -> Void)?
+    private var playlistRedirect: LivePlaylistRedirect?
     private var titleUpdates: [ICYTitleUpdate] = []
     private let condition = NSCondition()
     private let requestedBufferSeconds: Double?
@@ -67,16 +78,24 @@ public final class BufferedHTTPInputStream: InputStream, @unchecked Sendable {
                 bufferSeconds: Double? = nil, durationHint: Double? = nil, live: Bool = false,
                 resumeDelays: [TimeInterval] = BufferedHTTPInputStream.defaultResumeDelays,
                 onTitle: (@Sendable (String) -> Void)? = nil,
-                onStationInfo: (@Sendable (RadioStreamInfo) -> Void)? = nil) {
+                onStationInfo: (@Sendable (RadioStreamInfo) -> Void)? = nil,
+                onPlaylistRedirect: (@Sendable (LivePlaylistRedirect) -> Void)? = nil) {
         remoteURL = url
         self.resumeDelays = resumeDelays
         self.transport = transport
         self.live = live; self.onTitle = onTitle; self.onStationInfo = onStationInfo
+        self.onPlaylistRedirect = onPlaylistRedirect
         requestedBufferSeconds = bufferSeconds.flatMap { $0.isFinite ? min(120, max(1, $0)) : nil }
         self.durationHint = durationHint.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         fallbackCapacity = max(256 * 1024, min(bufferBytes, 256 * 1024 * 1024))
         capacity = fallbackCapacity
         super.init(data: Data())
+    }
+
+    /// Set when a live HTTP response turns out to be an HLS or M3U playlist instead of raw audio.
+    public var detectedPlaylistRedirect: LivePlaylistRedirect? {
+        condition.lock(); defer { condition.unlock() }
+        return playlistRedirect
     }
 
     public var snapshot: StreamBufferSnapshot {
@@ -312,7 +331,18 @@ public final class BufferedHTTPInputStream: InputStream, @unchecked Sendable {
         if live {
             guard response.statusCode == 200 else { throw RadioError.invalidResponse }
             let type = response.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
-            if type.contains("mpegurl") || response.url?.pathExtension.lowercased() == "m3u8" { throw RadioError.unsupportedHLS }
+            let finalURL = response.url ?? remoteURL
+            let isM3U8 = finalURL.pathExtension.lowercased() == "m3u8"
+            if type.contains("mpegurl") || isM3U8 {
+                let validated = try RadioError.validatedURL(finalURL.absoluteString)
+                let redirect = LivePlaylistRedirect(url: validated, isHLS: isM3U8 || type.contains("apple.mpegurl"))
+                condition.lock()
+                let active = generation == expected && !closed
+                if active { playlistRedirect = redirect }
+                condition.unlock()
+                if active { onPlaylistRedirect?(redirect) }
+                throw StreamFailure.playlistRedirect
+            }
         }
         guard response.value(forHTTPHeaderField: "Content-Encoding").map({ $0.lowercased() == "identity" }) ?? true else {
             throw StreamFailure.encodedResponse
@@ -386,12 +416,14 @@ public final class BufferedHTTPInputStream: InputStream, @unchecked Sendable {
         case invalidRange
         case truncatedResponse
         case encodedResponse
+        case playlistRedirect
         public var errorDescription: String? {
             switch self {
             case .rangeUnsupported: return "This server does not support seeking in the original stream."
             case .invalidRange: return "The server returned an incorrect audio byte range."
             case .truncatedResponse: return "The server ended the audio transfer before the requested bytes were received."
             case .encodedResponse: return "The server compressed the original audio byte stream, so it cannot be played safely."
+            case .playlistRedirect: return "The radio stream returned a playlist instead of raw audio."
             }
         }
     }

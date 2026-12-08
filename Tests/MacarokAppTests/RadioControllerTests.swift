@@ -1,5 +1,6 @@
 import Foundation
 import MacarokCore
+import Network
 import XCTest
 @testable import MacarokApp
 
@@ -50,13 +51,15 @@ final class RadioControllerTests: XCTestCase {
         let fixture = try await makeFixture(script: script)
         defer { fixture.cleanup(); Task { await script.finishAll() } }
         let controller = fixture.controller
-        let favorite = station("Favorite", directoryID: "00000000-0000-0000-0000-000000000011")
-        let queued = station("Queued", directoryID: "00000000-0000-0000-0000-000000000012")
-        let untouched = station("Untouched", directoryID: "00000000-0000-0000-0000-000000000013")
-        controller.query = "stations"
-        controller.country = "France"
-        controller.language = "English"
-        controller.tags = "jazz"
+        let favorite = station("Favorite Station", directoryID: "00000000-0000-0000-0000-000000000011")
+        let queued = station("Queued Station", directoryID: "00000000-0000-0000-0000-000000000012")
+        let untouched = station("Untouched Station", directoryID: "00000000-0000-0000-0000-000000000013")
+        controller.query = "station"
+        controller.filter.countries = RadioFacetSelection(selected: ["FR"])
+        controller.filter.languages = RadioFacetSelection(selected: ["english"])
+        controller.filter.formats = RadioFacetSelection(selected: ["MP3"])
+        controller.filter.bitrates = [.high]
+        controller.filter.tags = RadioFacetSelection(selected: ["jazz"])
         let search = Task { await controller.search() }
         try await requireRequests(script, count: 1)
         await script.respond(to: 0, data: try directoryData([favorite, queued, untouched]))
@@ -71,9 +74,12 @@ final class RadioControllerTests: XCTestCase {
         let capturedRequest = await script.request(at: 0)
         let request = try XCTUnwrap(capturedRequest)
         let parameters = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
-        XCTAssertEqual(parameters.first { $0.name == "country" }?.value, "France")
-        XCTAssertEqual(parameters.first { $0.name == "language" }?.value, "English")
-        XCTAssertEqual(parameters.first { $0.name == "tagList" }?.value, "jazz")
+        XCTAssertEqual(parameters.first { $0.name == "countrycode" }?.value, "FR")
+        XCTAssertEqual(parameters.first { $0.name == "language" }?.value, "english")
+        XCTAssertEqual(parameters.first { $0.name == "codec" }?.value, "MP3")
+        XCTAssertEqual(parameters.first { $0.name == "bitrateMin" }?.value, "129")
+        XCTAssertEqual(parameters.first { $0.name == "bitrateMax" }?.value, "192")
+        XCTAssertEqual(parameters.first { $0.name == "tag" }?.value, "jazz")
 
         await controller.addToPlaylist(queued)
         await fixture.model.flushQueue()
@@ -193,28 +199,110 @@ final class RadioControllerTests: XCTestCase {
         XCTAssertNil(fixture.controller.errorMessage)
     }
 
-    func testUnsupportedOrInvalidStationsDoNotCreateSourcesOrQueueEntries() async throws {
+    func testInvalidStationsDoNotCreateSourcesAndHLSStationsCanBeSavedAndQueued() async throws {
         let script = RadioDirectoryScript()
         let fixture = try await makeFixture(script: script)
         defer { fixture.cleanup(); Task { await script.finishAll() } }
-        var hls = station("HLS", directoryID: "00000000-0000-0000-0000-000000000041")
-        hls.isHLS = true
-        await fixture.controller.addToPlaylist(hls)
-        XCTAssertEqual(fixture.controller.errorMessage, RadioError.unsupportedHLS.localizedDescription)
         await fixture.controller.addURL(name: "Invalid", address: "file:///private/station.mp3")
         XCTAssertEqual(fixture.controller.errorMessage, RadioError.invalidURL.localizedDescription)
-        await fixture.controller.addURL(name: "HLS URL", address: "https://radio.invalid/live.m3u8")
-        XCTAssertEqual(fixture.controller.errorMessage, RadioError.unsupportedHLS.localizedDescription)
         XCTAssertTrue(fixture.model.queue.isEmpty)
         XCTAssertTrue(try fixture.store.radioStations().isEmpty)
         XCTAssertFalse(try fixture.store.sources().contains { $0.kind == .radio })
         let directoryRequests = await script.requestCount
         XCTAssertEqual(directoryRequests, 0)
 
-        await fixture.controller.addURL(name: "Valid", address: "https://radio.invalid/live.mp3")
-        XCTAssertNil(fixture.controller.errorMessage, "A successful retry must clear an earlier validation failure.")
-        XCTAssertEqual(try fixture.store.radioStations().count, 1)
-        XCTAssertTrue(fixture.model.queue.isEmpty)
+        var hls = station("HLS Directory", directoryID: "00000000-0000-0000-0000-000000000041")
+        hls.isHLS = true
+        await fixture.controller.addToPlaylist(hls)
+        XCTAssertNil(fixture.controller.errorMessage, "A valid HLS station must clear an earlier validation failure.")
+        XCTAssertEqual(fixture.model.queue.map(\.track.id), [hls.id])
+        XCTAssertEqual(try fixture.store.radioStation(id: hls.id)?.isHLS, true)
+
+        await fixture.controller.addURL(name: "HLS URL", address: "https://radio.invalid/live.m3u8")
+        XCTAssertNil(fixture.controller.errorMessage)
+        let savedHLS = try fixture.store.radioStations().first { $0.streamURL == "https://radio.invalid/live.m3u8" }
+        XCTAssertEqual(savedHLS?.isHLS, true)
+        XCTAssertEqual(savedHLS?.isFavorite, true)
+
+        await fixture.controller.addURL(name: "Direct", address: "https://radio.invalid/live.mp3")
+        XCTAssertNil(fixture.controller.errorMessage)
+        XCTAssertEqual(try fixture.store.radioStations().count, 3)
+        XCTAssertEqual(fixture.model.queue.map(\.track.id), [hls.id])
+    }
+
+    func testPinnedCertificateHostRejectsDirectHLSRadioPlayback() async throws {
+        let script = RadioDirectoryScript()
+        let fixture = try await makeFixture(script: script)
+        defer { fixture.cleanup(); Task { await script.finishAll() } }
+        let station = RadioStationRecord(name: "Pinned HLS", streamURL: "https://pinned-hls.invalid/live.m3u8", isHLS: true)
+        try fixture.store.saveRadioStation(station, favorite: true)
+        let source = try XCTUnwrap(try fixture.store.sources().first { $0.kind == .radio })
+        let suite = "MacarokRadioTrust-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let trustStore = CertificateTrustStore(defaults: defaults)
+        trustStore.trust("aa:bb:cc", sourceID: source.id, host: "pinned-hls.invalid", port: 443)
+        let transport = SourceTransport(sourceID: source.id, certificateStore: trustStore)
+        defer { transport.invalidate() }
+        XCTAssertFalse(transport.allowsDirectPlayback(of: URL(string: "https://pinned-hls.invalid/live.m3u8")!))
+        XCTAssertThrowsError(try fixture.model.startDirectLiveRadio(url: URL(string: "https://pinned-hls.invalid/live.m3u8")!, transport: transport)) { error in
+            guard case RadioError.hlsRequiresStandardTrust = error else {
+                XCTFail("Expected RadioError.hlsRequiresStandardTrust, got \(error)")
+                return
+            }
+        }
+    }
+
+    func testAppModelPlaysDirectHLSAndFallsBackWhenExtensionlessStreamReturnsHLS() async throws {
+        let segment = silentMP3(frames: 80)
+        let playlist = Data("""
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXT-X-TARGETDURATION:3
+        #EXT-X-MEDIA-SEQUENCE:0
+        #EXTINF:2.09,
+        /seg-0.mp3
+        #EXTINF:2.09,
+        /seg-1.mp3
+        #EXTINF:2.09,
+        /seg-2.mp3
+        """.utf8)
+        let server = try LocalRadioHLSServer(routes: [
+            "/live.m3u8": (contentType: "application/vnd.apple.mpegurl", body: playlist),
+            "/stream": (contentType: "application/vnd.apple.mpegurl", body: playlist),
+            "/seg-0.mp3": (contentType: "audio/mpeg", body: segment),
+            "/seg-1.mp3": (contentType: "audio/mpeg", body: segment),
+            "/seg-2.mp3": (contentType: "audio/mpeg", body: segment)
+        ])
+        defer { server.stop() }
+
+        let script = RadioDirectoryScript()
+        let fixture = try await makeFixture(script: script)
+        defer { fixture.cleanup() }
+        fixture.model.player.volume = 0
+
+        // 1. Explicit .m3u8 URL plays directly via VLC network access.
+        await fixture.controller.addURL(name: "Direct HLS", address: server.url("/live.m3u8").absoluteString, playNow: true)
+        try await waitUntil {
+            fixture.model.player.state == .playing && (fixture.model.player.healthSnapshot.playedAudioBuffers ?? 0) > 0
+        }
+        XCTAssertNil(fixture.model.activeStream)
+        XCTAssertEqual(fixture.model.activePlaybackResource?.url, server.url("/live.m3u8"))
+        XCTAssertFalse(fixture.model.radioDisconnected)
+        XCTAssertNil(fixture.model.message)
+        fixture.model.pausePlayback()
+        XCTAssertEqual(fixture.model.player.state, .paused)
+        XCTAssertNil(fixture.model.activePlaybackResource)
+
+        // 2. Extensionless URL (isHLS == false) returning application/vnd.apple.mpegurl transitions seamlessly to HLS.
+        await fixture.controller.addURL(name: "Extensionless HLS", address: server.url("/stream").absoluteString, playNow: true)
+        try await waitUntil {
+            fixture.model.player.state == .playing && (fixture.model.player.healthSnapshot.playedAudioBuffers ?? 0) > 0
+        }
+        XCTAssertNil(fixture.model.activeStream)
+        XCTAssertEqual(fixture.model.activePlaybackResource?.url, server.url("/stream"))
+        XCTAssertFalse(fixture.model.radioDisconnected)
+        XCTAssertNil(fixture.model.message)
     }
 
     func testObsoleteRefreshCannotRecreateARemovedRadioSourceOrOverwriteItsReplacement() async throws {
@@ -262,13 +350,13 @@ final class RadioControllerTests: XCTestCase {
 
     private func station(_ name: String, directoryID: String) -> RadioStationRecord {
         RadioStationRecord(name: name, streamURL: "https://radio.invalid/\(directoryID).mp3", directoryID: directoryID,
-                           country: "France", language: "English", tags: "jazz", codec: "MP3", bitrate: 192)
+                           country: "France", countryCode: "FR", language: "English", tags: "jazz", codec: "MP3", bitrate: 192)
     }
 
     private func directoryData(_ stations: [RadioStationRecord]) throws -> Data {
         let rows = stations.map { station -> [String: Any] in
             var row: [String: Any] = ["stationuuid": station.directoryID!, "name": station.name, "url": station.streamURL,
-                                      "country": station.country, "language": station.language, "tags": station.tags,
+                                      "country": station.country, "countrycode": station.countryCode, "language": station.language, "tags": station.tags,
                                       "codec": station.codec, "bitrate": station.bitrate, "hls": station.isHLS ? 1 : 0]
             if let value = station.resolvedURL { row["url_resolved"] = value }
             if let value = station.artworkURL { row["favicon"] = value }
@@ -285,6 +373,24 @@ final class RadioControllerTests: XCTestCase {
         }
         XCTFail("The radio directory request did not start.")
         throw URLError(.timedOut)
+    }
+
+    private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        while ContinuousClock.now < deadline {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTFail("Condition was not met before the timeout.")
+        throw URLError(.timedOut)
+    }
+
+    private func silentMP3(frames: Int) -> Data {
+        var frame = Data([0xFF, 0xFB, 0x90, 0x00])
+        frame.append(Data(repeating: 0, count: 413))
+        var data = Data(capacity: frame.count * frames)
+        for _ in 0..<frames { data.append(frame) }
+        return data
     }
 
     private struct Fixture {
@@ -326,5 +432,59 @@ private actor RadioDirectoryScript {
         let continuations = Array(pending.values)
         pending.removeAll()
         for continuation in continuations { continuation.resume(throwing: CancellationError()) }
+    }
+}
+
+private final class LocalRadioHLSServer: @unchecked Sendable {
+    typealias Route = (contentType: String, body: Data)
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "MacarokAppTests.LocalRadioHLSServer")
+    private let routes: [String: Route]
+    private var port: UInt16 = 0
+
+    init(routes: [String: Route]) throws {
+        self.routes = routes
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        listener = try NWListener(using: parameters)
+        let ready = DispatchSemaphore(value: 0)
+        var startError: Error?
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: ready.signal()
+            case .failed(let error): startError = error; ready.signal()
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in self?.handle(connection) }
+        listener.start(queue: queue)
+        if ready.wait(timeout: .now() + 5) == .timedOut { listener.cancel(); throw URLError(.timedOut) }
+        if let startError { listener.cancel(); throw startError }
+        guard let boundPort = listener.port?.rawValue else { listener.cancel(); throw URLError(.cannotConnectToHost) }
+        port = boundPort
+    }
+
+    func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(port)\(path)")! }
+    func stop() { listener.cancel() }
+
+    private func handle(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
+            guard let self, let data, let request = String(data: data, encoding: .utf8),
+                  let firstLine = request.split(separator: "\r\n").first else {
+                connection.cancel(); return
+            }
+            let parts = firstLine.split(separator: " ")
+            let rawPath = parts.count >= 2 ? String(parts[1]) : "/"
+            let path = rawPath.split(separator: "?").first.map(String.init) ?? "/"
+            let response: Data
+            if let route = self.routes[path] {
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: \(route.contentType)\r\nContent-Length: \(route.body.count)\r\nConnection: close\r\n\r\n"
+                response = Data(header.utf8) + route.body
+            } else {
+                response = Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+            }
+            connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+        }
     }
 }

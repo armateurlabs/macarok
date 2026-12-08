@@ -6,6 +6,7 @@ import SwiftUI
 struct MainWindow: View {
     @Bindable var model: AppModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,13 +40,19 @@ struct MainWindow: View {
         .toolbar {
             ToolbarItem(placement: .principal) { Text("Macarok").font(.headline) }
             ToolbarItemGroup(placement: .primaryAction) {
-                Menu {
-                    Picker("Appearance", selection: $model.settings.appearance) { ForEach(Appearance.allCases) { Text($0.title).tag($0) } }
-                        .pickerStyle(.inline).labelsHidden()
-                } label: { Image(systemName: model.settings.appearance == .dark ? "moon" : model.settings.appearance == .light ? "sun.max" : "display") }.help("Appearance")
+                let isDark = model.settings.appearance.isEffectivelyDark(systemColorScheme: colorScheme)
+                Button {
+                    model.settings.appearance = model.settings.appearance.toggled(systemColorScheme: colorScheme)
+                } label: {
+                    Image(systemName: isDark ? "moon" : "sun.max")
+                }
+                .help(isDark ? "Switch to Light Mode" : "Switch to Dark Mode")
                 SettingsLink { Image(systemName: "slider.horizontal.3") }.help("Settings")
             }
         }
+        .sheet(isPresented: $model.showsEqualizer) { EqualizerSheet(model: model) }
+        .sheet(isPresented: $model.showsSmartPlaylists) { SmartPlaylistManagerSheet(model: model) }
+        .sheet(isPresented: $model.showsOpenSubsonicSync) { OpenSubsonicSyncSheet(model: model) }
         .sheet(isPresented: Binding(get: { model.addSourcePresenter == .mainWindow }, set: { if !$0 && model.addSourcePresenter == .mainWindow { model.addSourcePresenter = nil } })) { AddSourceSheet(model: model) }
         .sheet(item: $model.editingTrack) { MetadataEditor(model: model, track: $0) }
         .sheet(item: Binding(get: { model.similarity.request }, set: { model.similarity.request = $0 })) { SimilarPlaylistSheet(model: model, request: $0) }
@@ -65,6 +72,7 @@ struct MainWindow: View {
 struct TransportBar: View {
     @Bindable var model: AppModel
     @ObservedObject var player: VLCPlaybackEngine
+    @State private var showsAudioControls = false
 
     var body: some View {
         HStack(spacing: 20) {
@@ -109,11 +117,48 @@ struct TransportBar: View {
             }
             if let fraction = model.streamingBufferFraction { ProgressView(value: fraction).progressViewStyle(.circular).controlSize(.small).help("Buffering: \(Int(fraction * 100))%") }
             else if player.state == .buffering || player.state == .opening { ProgressView().controlSize(.small).help("Buffering…") }
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
+                Button {
+                    showsAudioControls.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: model.settings.equalizer.isEnabled ? "slider.vertical.3" : "hifispeaker")
+                            .foregroundStyle(audioControlsHighlighted ? Color.accentColor : Color.secondary)
+                        if !model.currentIsRadio && abs(model.activePlaybackRate - 1.0) > 0.01 {
+                            Text(String(format: "%.2g×", model.activePlaybackRate))
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        if let timerText = model.sleepTimerBadgeText {
+                            Image(systemName: "moon.zzz.fill").font(.system(size: 9)).foregroundStyle(Color.accentColor)
+                            Text(timerText)
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 3)
+                    .background(audioControlsHighlighted ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                }
+                .buttonStyle(.borderless)
+                .help("Audio controls: speed, output device, ReplayGain, equalizer, sleep timer")
+                .accessibilityLabel("Audio controls")
+                .popover(isPresented: $showsAudioControls, arrowEdge: .bottom) {
+                    AudioControlsPopover(model: model, player: player)
+                }
                 Image(systemName: "speaker.wave.1").foregroundStyle(.secondary)
                 Slider(value: $model.settings.volume, in: 0...1).frame(width: 78).controlSize(.mini).help("Volume")
             }
         }.padding(.horizontal, 20).padding(.vertical, 12).background(.bar)
+    }
+
+    private var audioControlsHighlighted: Bool {
+        model.settings.equalizer.isEnabled ||
+        model.settings.replayGainMode != .off ||
+        model.sleepTimerMode.isActive ||
+        model.stopAfterQueueID != nil ||
+        (!model.currentIsRadio && abs(model.activePlaybackRate - 1.0) > 0.01) ||
+        model.settings.audioOutputDeviceUID != nil
     }
 }
 
@@ -164,15 +209,53 @@ private struct ZoomedArtwork: View {
 struct QueuePane: View {
     @Bindable var model: AppModel
     @ObservedObject var player: VLCPlaybackEngine
+    @State private var showsFilter = false
+    @State private var filterText = ""
+    @FocusState private var filterFocused: Bool
+
+    private var trimmedFilter: String { filterText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isFiltering: Bool { !trimmedFilter.isEmpty }
+    private var displayedQueue: [QueueItem] {
+        guard isFiltering else { return model.queue }
+        let query = trimmedFilter
+        return model.queue.filter { item in
+            let t = item.track
+            return t.title.localizedStandardContains(query)
+                || t.artist.localizedStandardContains(query)
+                || t.album.localizedStandardContains(query)
+                || (t.genre?.localizedStandardContains(query) == true)
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             PanelHeader {
                 Text("Active Playlist").fontWeight(.semibold).lineLimit(1)
-                Text("\(model.queue.count)").foregroundStyle(.secondary).lineLimit(1)
+                Text(isFiltering ? "\(displayedQueue.count)/\(model.queue.count)" : "\(model.queue.count)")
+                    .foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
                 Spacer(minLength: 0)
+                if !model.queue.isEmpty {
+                    Button {
+                        showsFilter.toggle()
+                        if showsFilter { filterFocused = true } else { filterText = "" }
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .frame(width: 22, height: 23)
+                            .background(showsFilter || isFiltering ? Color.accentColor.opacity(0.17) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                            .foregroundStyle(showsFilter || isFiltering ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(showsFilter ? "Hide playlist filter" : "Filter active playlist")
+                    .accessibilityLabel("Filter active playlist")
+                }
                 PlaylistControls(model: model, location: "top")
             }.accessibilityIdentifier("playlistPanelHeader")
+            if showsFilter && !model.queue.isEmpty {
+                SearchField(prompt: "Filter playlist", text: $filterText, focus: $filterFocused, onClear: { filterText = "" })
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                Divider()
+            }
             if let session = model.similarity.session {
                 SimilarMixBanner(model: model, similarity: model.similarity, session: session)
                 Divider()
@@ -184,8 +267,13 @@ struct QueuePane: View {
                         Task { model.insertLibraryItems(await LibraryItemID.load(from: providers), at: 0) }
                         return true
                     }
+            } else if isFiltering && displayedQueue.isEmpty {
+                ContentUnavailableView("No Matching Tracks", systemImage: "magnifyingglass",
+                                       description: Text("No entries in the active playlist match “\(trimmedFilter)”."))
+                    .emptyPanel()
             } else {
-                let rows = PlaylistAlbumGrouping.rows(model.queue, grouped: model.settings.playlistAlbumGroups, isFlat: model.isRadioTrack)
+                let sourceQueue = displayedQueue
+                let rows = PlaylistAlbumGrouping.rows(sourceQueue, grouped: model.settings.playlistAlbumGroups && !isFiltering, isFlat: model.isRadioTrack)
                 let highlights = PlaylistAlbumGrouping.highlights(rows, selected: model.selectedQueueIDs)
                 let numbers = PlaylistAlbumGrouping.albumTrackNumbers(rows)
                 List(selection: $model.selectedQueueIDs) {
@@ -196,23 +284,30 @@ struct QueuePane: View {
                                 .moveDisabled(true).deleteDisabled(true).selectionDisabled(true)
                         case .entry(_, let item, let layout):
                             QueueEntryRow(model: model, player: player, item: item, layout: layout, number: numbers[item.id]).tag(item.id)
+                                .moveDisabled(isFiltering)
                                 .listRowBackground(highlights[row.id].map(PlaylistSelectionBackground.init))
                         }
                     }
                     .onMove { offsets, destination in
+                        guard !isFiltering else { return }
                         model.moveQueue(from: PlaylistAlbumGrouping.queueOffsets(offsets, rows: rows),
                                         to: PlaylistAlbumGrouping.queueDestination(destination, rows: rows))
                     }
                     .onDelete { offsets in
-                        let entries = PlaylistAlbumGrouping.queueOffsets(offsets, rows: rows)
-                        if !entries.isEmpty { model.removeQueue(entries) }
+                        let ids = Set(offsets.compactMap { index -> UUID? in
+                            guard rows.indices.contains(index), case .entry(_, let item, _) = rows[index] else { return nil }
+                            return item.id
+                        })
+                        let realOffsets = IndexSet(model.queue.indices.filter { ids.contains(model.queue[$0].id) })
+                        if !realOffsets.isEmpty { model.removeQueue(realOffsets) }
                     }
                     .onInsert(of: [.macarokLibraryItems]) { destination, providers in
+                        guard !isFiltering else { return }
                         let index = PlaylistAlbumGrouping.queueDestination(destination, rows: rows)
                         Task { model.insertLibraryItems(await LibraryItemID.load(from: providers), at: index) }
                     }
                     let similarity = model.similarity
-                    if similarity.isMixing, similarity.session?.suggestionID == nil, similarity.isSearching || similarity.error != nil {
+                    if !isFiltering && similarity.isMixing, similarity.session?.suggestionID == nil, similarity.isSearching || similarity.error != nil {
                         SimilarMixStatusRow(similarity: similarity).selectionDisabled(true).listRowBackground(Color.clear)
                     }
                 }.listStyle(.inset(alternatesRowBackgrounds: true))
@@ -229,6 +324,9 @@ struct QueuePane: View {
                 }
             }
             PlaylistPanelFooter(model: model)
+        }
+        .onChange(of: model.queue.isEmpty) { _, empty in
+            if empty { showsFilter = false; filterText = "" }
         }
     }
 
@@ -286,6 +384,12 @@ private struct QueueEntryRow: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             Spacer(minLength: 3)
+            if item.id == model.stopAfterQueueID {
+                Image(systemName: "stop.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                    .help("Playback will stop after this track")
+            }
             Text(model.isRadioTrack(item.track) ? "LIVE" : item.track.formattedDuration)
                 .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
                 .fixedSize(horizontal: true, vertical: false)
@@ -335,6 +439,9 @@ private struct QueueEntryMenu: View {
             Button { similarity.skipSuggestion() } label: { Label("Skip Suggestion", systemImage: "forward.end") }
         }
         Button("Play Now") { model.playQueueItem(item.id) }
+        Button(model.stopAfterQueueID == item.id ? "Cancel Stop After This Track" : "Stop After This Track") {
+            model.toggleStopAfterTrack(item.id)
+        }
         Button("Show in Library") { if !model.scopeIncludes(sourceID: item.track.sourceID) { model.sourceID = item.track.sourceID }; model.inspect(item.track) }
         TrackFileActions(model: model, track: item.track)
         Divider()
@@ -438,6 +545,10 @@ struct PlaylistControls: View {
                 Toggle("Show Album Groups", isOn: $model.settings.playlistAlbumGroups)
                 Toggle("Show Sources", isOn: $model.settings.playlistShowsSources).disabled(!model.isAllSources)
                 Divider()
+                Button("Smart Playlists…") { model.showsSmartPlaylists = true }
+                if !model.openSubsonicSources.isEmpty {
+                    Button("OpenSubsonic Playlists & Stars…") { model.showsOpenSubsonicSync = true }
+                }
                 Button("Save Playlist…", action: model.savePlaylist).disabled(model.queue.isEmpty)
                 Button("Export Playlist…", action: model.exportPlaylist).disabled(model.queue.isEmpty)
             } label: { Image(systemName: "ellipsis").frame(width: 22, height: 23) }

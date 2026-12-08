@@ -7,7 +7,7 @@ struct ServicesSettingsView: View {
     @State private var editing: Service?
 
     enum Service: String, Identifiable {
-        case lastFM, youtube
+        case lastFM, listenBrainz, youtube
         var id: String { rawValue }
     }
 
@@ -23,6 +23,10 @@ struct ServicesSettingsView: View {
                     Section("Accounts and Keys") {
                         row(symbol: "waveform", name: "Last.fm", purpose: "Scrobbling and similar tracks",
                             status: Self.lastFMStatus(scrobbling), configured: scrobbling.username != nil) { editing = .lastFM }
+                        if let lb = model.listenBrainz {
+                            row(symbol: "sparkles", name: "ListenBrainz", purpose: "Scrobbling (optional user token) and similar artists",
+                                status: Self.listenBrainzStatus(lb), configured: lb.isConnected) { editing = .listenBrainz }
+                        }
                         row(symbol: "play.rectangle", name: "YouTube", purpose: "Song videos in the YouTube tab",
                             status: links.hasAPIKey ? "Personal API key saved" : "No API key: MusicBrainz links and YouTube search",
                             configured: links.hasAPIKey) { editing = .youtube }
@@ -31,24 +35,31 @@ struct ServicesSettingsView: View {
                         info(symbol: "book", name: "Wikipedia", purpose: "Artist and album pages, links in shared songs")
                         info(symbol: "music.note.list", name: "MusicBrainz and Cover Art Archive", purpose: "Album details, artwork, and YouTube links")
                         info(symbol: "text.quote", name: "LRCLIB", purpose: "Lyrics")
-                        info(symbol: "sparkles", name: "ListenBrainz", purpose: "Similar artists for mixes")
                     } header: { Text("Without an Account") } footer: {
                         Text("These services need no setup. Macarok sends them only the artist, album, or title it looks up.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .formStyle(.grouped)
-                .task { await scrobbling.start(); _ = await links.loadAPIKey() }
+                .task {
+                    await scrobbling.start()
+                    await model.listenBrainz?.start()
+                    _ = await links.loadAPIKey()
+                }
                 .sheet(item: $editing) { service in
-                    ServiceSheet(title: service == .lastFM ? "Last.fm" : "YouTube", done: { editing = nil }) {
+                    ServiceSheet(title: service == .lastFM ? "Last.fm" : service == .listenBrainz ? "ListenBrainz" : "YouTube", done: { editing = nil }) {
                         switch service {
                         case .lastFM: ScrobblingSettingsView(controller: scrobbling, sources: model.sources).frame(width: 560, height: 500)
+                        case .listenBrainz:
+                            if let lb = model.listenBrainz {
+                                ListenBrainzSettingsView(controller: lb, sources: model.sources).frame(width: 540, height: 460)
+                            }
                         case .youtube: Form { YouTubeSettingsSection(links: links) }.formStyle(.grouped).frame(width: 520, height: 330)
                         }
                     }
                 }
             } else {
-                ContentUnavailableView("Services", systemImage: "network", description: Text("Open a library to configure Last.fm and YouTube."))
+                ContentUnavailableView("Services", systemImage: "network", description: Text("Open a library to configure Last.fm, ListenBrainz, and YouTube."))
                     .frame(maxHeight: .infinity)
             }
         }
@@ -58,6 +69,11 @@ struct ServicesSettingsView: View {
         if controller.needsReauthentication { return "Reconnect to keep scrobbling" }
         if let username = controller.username { return "Connected as \(username) · scrobbling \(controller.isEnabled ? "on" : "off")" }
         return controller.isConfigured ? "API key saved · not connected" : "Not set up"
+    }
+
+    static func listenBrainzStatus(_ controller: ListenBrainzController) -> String {
+        if let username = controller.username { return "Connected as \(username) · scrobbling \(controller.isEnabled ? "on" : "off")" }
+        return "Not set up (similar artists still work without an account)"
     }
 
     private func row(symbol: String, name: String, purpose: String, status: String, configured: Bool, configure: @escaping () -> Void) -> some View {

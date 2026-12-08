@@ -68,14 +68,29 @@ final class AppModel {
     var settings = AppPreferences.load() {
         didSet {
             if registerSystemControls { settings.save() }
-            player.volume = settings.volume
-            if oldValue.repeatMode != settings.repeatMode || oldValue.buffer != settings.buffer { prepareNextPlayback() }
+            applyAudioSettingsToPlayer()
+            if oldValue.repeatMode != settings.repeatMode || oldValue.buffer != settings.buffer ||
+               oldValue.replayGainMode != settings.replayGainMode || oldValue.replayGainPreamp != settings.replayGainPreamp ||
+               oldValue.audioOutputDeviceUID != settings.audioOutputDeviceUID {
+                prepareNextPlayback()
+            }
             if oldValue.archiveQuality != settings.archiveQuality, started {
                 let archiveSources = sources.filter { $0.kind == .internetArchive }
                 if !archiveSources.isEmpty { startRefresh(sources: archiveSources) }
             }
         }
     }
+    var showsEqualizer = false
+    var showsSmartPlaylists = false
+    var showsOpenSubsonicSync = false
+    var smartPlaylists: [SmartPlaylistRecord] = []
+    var radioSongHistory: [RadioBroadcastHistoryItem] = []
+    var availableAudioOutputDevices: [AudioOutputDevice] = []
+    var stopAfterQueueID: UUID?
+    var sleepTimerMode: SleepTimerMode = .off
+    var sleepTimerEndsAt: Date?
+    var sleepTimerRemaining: TimeInterval?
+    @ObservationIgnored var sleepTimerTask: Task<Void, Never>?
     var sources: [SourceRecord] = [] {
         didSet {
             guard oldValue != sources else { return }
@@ -224,6 +239,7 @@ final class AppModel {
     var radio: RadioController?
     var archive: InternetArchiveController?
     var scrobbling: ScrobblingController?
+    var listenBrainz: ListenBrainzController?
     var songLinks: SongLinksController?
     let similarity = SimilarityController()
     let podcasts = PodcastController()
@@ -305,7 +321,7 @@ final class AppModel {
     @ObservationIgnored private var clientRevisions: [String: Int] = [:]
     @ObservationIgnored private let playbackPreparation: PlaybackPreparationWorker
     @ObservationIgnored private var nextPreparation: UpcomingPlaybackPreparation?
-    @ObservationIgnored private var activePlaybackResource: PreparedQueuePlayback?
+    @ObservationIgnored var activePlaybackResource: PreparedQueuePlayback?
 
     init(store: LibraryStore? = nil, preferences: AppPreferences? = nil, registerSystemControls: Bool = true,
          localScan: LocalScanOperation? = nil, remoteCatalog: RemoteCatalogOperation? = nil, remoteFingerprint: RemoteFingerprintOperation? = nil,
@@ -465,9 +481,13 @@ final class AppModel {
             archive = InternetArchiveController(model: self)
             await archive?.start()
             await podcasts.start(model: self)
-            if let store { scrobbling = ScrobblingController(store: store); songLinks = SongLinksController(store: store) }
+            if let store {
+                scrobbling = ScrobblingController(store: store)
+                listenBrainz = ListenBrainzController(store: store)
+                songLinks = SongLinksController(store: store)
+            }
             await radio?.reload()
-            if registerSystemControls { await scrobbling?.start() }
+            if registerSystemControls { await scrobbling?.start(); await listenBrainz?.start() }
             let previous = selectionDefaults.string(forKey: "Macarok.selectedSource")
             let savedScope = savesLibrarySelection ? selectionDefaults.data(forKey: "Macarok.libraryScope").flatMap { try? JSONDecoder().decode(LibraryScope.self, from: $0) } : nil
             if !sources.isEmpty, let savedScope, savedScope == .all || savedScope == .podcasts || sources.contains(where: { $0.id == savedScope.sourceID }) {
@@ -488,11 +508,13 @@ final class AppModel {
                     currentQueueID = restored.first(where: { $0.originalIndex > snapshot.currentIndex })?.item.id ?? restored.last?.item.id
                 }
             }
-            player.volume = settings.volume
+            applyAudioSettingsToPlayer()
+            refreshAudioOutputDevices()
+            await reloadSmartPlaylists()
             player.onCompletion = { [weak self] in
                 guard let self else { return }
                 self.playbackDiagnostics.record(.completed, occurrenceID: self.playbackGeneration, media: self.playbackMediaKind)
-                if self.currentIsRadio { self.radioDisconnected = true; self.playbackIntentQueueID = nil; self.activeStream?.close(); self.activeStream = nil; self.status = "Radio disconnected. Reconnect to listen live." }
+                if self.currentIsRadio { self.radioDisconnected = true; self.playbackIntentQueueID = nil; self.activeStream?.close(); self.activeStream = nil; self.activePlaybackResource = nil; self.status = "Radio disconnected. Reconnect to listen live." }
                 else {
                     if let track = self.currentTrack { self.podcasts.markCompleted(track) }
                     self.advance(manual: false)
@@ -500,8 +522,28 @@ final class AppModel {
             }
             player.onHandoff = { [weak self] id in self?.adoptUpcomingPlayback(id) }
             player.onInterrupted = { [weak self] position in self?.recoverInterruptedPlayback(at: position) }
+            player.onLiveMetadata = { [weak self] metadata in
+                guard let self, self.currentIsRadio, !self.radioDisconnected else { return }
+                if let title = metadata.broadcastTitle {
+                    self.recordRadioBroadcastTitle(title, stationTrack: self.currentTrack)
+                }
+                let info = RadioStreamInfo(
+                    genre: RadioStreamInfo.meaningful(metadata.genre),
+                    description: RadioStreamInfo.meaningful(metadata.description),
+                    bitrate: metadata.bitrate,
+                    sampleRate: metadata.sampleRate,
+                    contentType: metadata.codec
+                )
+                if !info.isEmpty { self.radioStreamInfo = info }
+            }
             player.onError = { [weak self] error in
                 guard let self else { return }
+                if self.currentIsRadio, let redirect = self.activeStream?.detectedPlaylistRedirect,
+                   let id = self.currentQueueID, let index = self.queueIndices[id], self.queue.indices.contains(index),
+                   let source = self.sourcesByID[self.queue[index].track.sourceID] {
+                    self.handleLiveRadioPlaylistRedirect(redirect, itemID: id, source: source, generation: self.playbackGeneration)
+                    return
+                }
                 self.playbackIntentQueueID = nil
                 self.cancelUpcomingPlayback(); self.activeStream?.close(); self.activeStream = nil; self.activePlaybackResource = nil
                 self.playbackDiagnostics.record(.failed, occurrenceID: self.playbackGeneration, media: self.playbackMediaKind)
@@ -513,15 +555,18 @@ final class AppModel {
                 // Engine state can publish just before its adoption callback. Keep the old
                 // listening occurrence untouched until the native boundary has been accounted for.
                 if self.player.handoffTiming.map({ $0.requestedUptime == self.accountedHandoffUptime }) ?? true {
-                    self.scrobbling?.update(isPlaying: state == .playing, isBuffering: state == .buffering || self.activeStream?.snapshot.isBuffering == true,
+                    let isBuffering = state == .buffering || self.activeStream?.snapshot.isBuffering == true
+                    self.scrobbling?.update(isPlaying: state == .playing, isBuffering: isBuffering,
                                             position: self.player.position, duration: self.player.duration)
+                    self.listenBrainz?.update(isPlaying: state == .playing, isBuffering: isBuffering,
+                                              position: self.player.position, duration: self.player.duration)
                 }
                 if [.paused, .stopped, .failed].contains(state) { self.resetArrowSeek() }
                 if state == .paused || state == .failed { self.playbackIntentQueueID = nil }
                 self.updateNowPlaying(state: state)
             }.store(in: &eventSubscriptions)
             NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
-                .sink { [weak self] _ in self?.scrobbling?.suspend(); self?.resetArrowSeek(); self?.playbackSuspended = true }.store(in: &eventSubscriptions)
+                .sink { [weak self] _ in self?.scrobbling?.suspend(); self?.listenBrainz?.suspend(); self?.resetArrowSeek(); self?.playbackSuspended = true }.store(in: &eventSubscriptions)
             NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
                 .sink { [weak self] _ in self?.playbackSuspended = false }.store(in: &eventSubscriptions)
             NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
@@ -840,13 +885,13 @@ final class AppModel {
         inspect(track)
     }
 
-    private func queueEditState() -> QueueEditState {
+    func queueEditState() -> QueueEditState {
         player.synchronizeUpcomingPlayback()
         return QueueEditState(items: queue, currentID: currentQueueID, selectionIDs: selectedQueueIDs,
                        resumePosition: player.position > 0 ? player.position : restorePosition)
     }
 
-    private func registerQueueEdit(_ before: QueueEditState, name: String) {
+    func registerQueueEdit(_ before: QueueEditState, name: String) {
         guard before.items != queue else { return }
         for item in before.items where queueMetadataOverrides[item.track.id] == nil {
             queueMetadataOverrides[item.track.id] = item.track
@@ -953,7 +998,7 @@ final class AppModel {
         }
         player.seek(to: seconds)
         playbackDiagnostics.markSeek(occurrenceID: playbackGeneration, monotonicTime: ProcessInfo.processInfo.systemUptime)
-        scrobbling?.seek(); updateNowPlaying()
+        scrobbling?.seek(); listenBrainz?.seek(); updateNowPlaying()
     }
 
     func stopPlayback(clearCurrent: Bool) {
@@ -962,6 +1007,7 @@ final class AppModel {
         let unadopted = player.handoffTiming.flatMap { $0.requestedUptime == accountedHandoffUptime ? nil : $0 }
         player.stop() // Stop discards a native handoff without adopting or restarting it.
         scrobbling?.end(discardUnsampledTime: unadopted != nil, atMonotonic: unadopted?.requestedUptime, at: unadopted?.requestedAt)
+        listenBrainz?.end(discardUnsampledTime: unadopted != nil, atMonotonic: unadopted?.requestedUptime, at: unadopted?.requestedAt)
         cancelUpcomingPlayback()
         playbackGeneration = UUID(); playbackIntentQueueID = nil; resetArrowSeek()
         playbackTask?.cancel(); playbackTask = nil; activeStream?.close(); activeStream = nil
@@ -987,7 +1033,7 @@ final class AppModel {
             return
         }
         cancelUpcomingPlayback()
-        scrobbling?.end(); radioBroadcastTitle = nil; radioStreamInfo = nil; radioDisconnected = false
+        scrobbling?.end(); listenBrainz?.end(); radioBroadcastTitle = nil; radioStreamInfo = nil; radioDisconnected = false
         let resume = playbackStartPosition(for: item)
         // Retained while the entry is prepared, so the stopped timeline can still move the start point.
         restorePosition = resume
@@ -996,6 +1042,7 @@ final class AppModel {
         playbackIntentQueueID = id; resetArrowSeek()
         player.stop(); currentQueueID = id; heardSeconds = 0; playRecorded = false
         playbackResumptionPending = false
+        applyPlaybackRateForCurrentTrack()
         showPlayingForPlaybackStart(origin: origin)
         playbackTask = Task { [weak self] in
             guard let self else { return }
@@ -1005,6 +1052,7 @@ final class AppModel {
                 guard self.playbackGeneration == generation, self.currentQueueID == id, self.queue.contains(where: { $0.id == id }) else { return }
                 guard let source = self.sourcesByID[item.track.sourceID] else { throw AppFailure.missingSource }
                 self.scrobbling?.begin(track: item.track, source: source, occurrenceID: generation)
+                self.listenBrainz?.begin(track: item.track, source: source, occurrenceID: generation)
                 if source.kind == .radio {
                     try await self.loadRadio(item: item, source: source, generation: generation)
                 } else {
@@ -1067,7 +1115,7 @@ final class AppModel {
         nextPreparation?.cancel(); nextPreparation = nil
     }
 
-    private func prepareNextPlayback() {
+    func prepareNextPlayback() {
         player.synchronizeUpcomingPlayback()
         let expectedGeneration = playbackGeneration, expectedCurrent = currentQueueID
         guard let index = currentIndex, !queue.isEmpty, !currentIsRadio,
@@ -1075,6 +1123,9 @@ final class AppModel {
             cancelUpcomingPlayback(); return
         }
         let nextIndex = settings.repeatMode == .track ? index : index + 1 < queue.count ? index + 1 : settings.repeatMode == .playlist ? 0 : nil
+        if shouldStopAfterCurrentTrack(nextIndex: nextIndex) {
+            cancelUpcomingPlayback(); return
+        }
         guard let nextIndex, let source = sourcesByID[queue[nextIndex].track.sourceID], source.kind != .radio else {
             cancelUpcomingPlayback(); return
         }
@@ -1116,15 +1167,22 @@ final class AppModel {
         playbackResumptionPending = false
         nextPreparation = nil
         scrobbling?.end(discardUnsampledTime: true, atMonotonic: timing?.requestedUptime, at: timing?.requestedAt)
+        listenBrainz?.end(discardUnsampledTime: true, atMonotonic: timing?.requestedUptime, at: timing?.requestedAt)
         if let finished = currentTrack { podcasts.markCompleted(finished) }
         activeStream = resource.stream; activePlaybackResource = resource
         playbackGeneration = UUID(); playbackIntentQueueID = id; resetArrowSeek()
         currentQueueID = id; restorePosition = 0; heardSeconds = 0; playRecorded = false
         radioBroadcastTitle = nil; radioStreamInfo = nil; radioDisconnected = false
+        applyPlaybackRateForCurrentTrack()
         scrobbling?.begin(track: queue[index].track, source: pending.source, occurrenceID: playbackGeneration,
                           startedAt: timing?.firstPlayingAt)
-        scrobbling?.update(isPlaying: player.state == .playing, isBuffering: player.state == .buffering || activeStream?.snapshot.isBuffering == true,
+        listenBrainz?.begin(track: queue[index].track, source: pending.source, occurrenceID: playbackGeneration,
+                            startedAt: timing?.firstPlayingAt)
+        let isBuffering = player.state == .buffering || activeStream?.snapshot.isBuffering == true
+        scrobbling?.update(isPlaying: player.state == .playing, isBuffering: isBuffering,
                            position: player.position, duration: player.duration)
+        listenBrainz?.update(isPlaying: player.state == .playing, isBuffering: isBuffering,
+                             position: player.position, duration: player.duration)
         playbackDiagnostics.record(.nativeHandoff, occurrenceID: playbackGeneration, media: playbackMediaKind,
             metrics: .init(position: player.position, transitionSeconds: player.diagnostics.lastTransitionSeconds))
         followPlaybackContext()
@@ -1133,6 +1191,7 @@ final class AppModel {
     }
 
     func finishPlaybackAccess() async {
+        sleepTimerTask?.cancel(); sleepTimerTask = nil
         menuBarController?.stop()
         stopAutomaticSourceRefresh()
         watcherSetupTask?.cancel(); watcherGeneration = UUID()
@@ -1178,7 +1237,7 @@ final class AppModel {
         playbackIntentQueueID = nil; resetArrowSeek()
         if currentIsRadio {
             playbackGeneration = UUID(); playbackTask?.cancel(); playbackTask = nil
-            activeStream?.close(); activeStream = nil; player.pauseLive(); restorePosition = 0
+            activeStream?.close(); activeStream = nil; activePlaybackResource = nil; player.pauseLive(); restorePosition = 0
         } else {
             if playbackTask != nil {
                 playbackGeneration = UUID(); playbackTask?.cancel(); playbackTask = nil
@@ -1200,6 +1259,18 @@ final class AppModel {
 
     func advance(manual: Bool = true) {
         player.synchronizeUpcomingPlayback()
+        if !manual {
+            let nextIndex: Int?
+            if let index = currentIndex {
+                if settings.repeatMode == .track { nextIndex = index }
+                else if index + 1 < queue.count { nextIndex = index + 1 }
+                else if settings.repeatMode == .playlist, !queue.isEmpty { nextIndex = 0 }
+                else { nextIndex = nil }
+            } else {
+                nextIndex = nil
+            }
+            if consumeAutomaticStopAfterTrack(nextIndex: nextIndex) { return }
+        }
         if similarity.handleAdvance(manual: manual) { return }
         let origin: PlaybackStartOrigin = manual ? .manual : .automatic
         guard let index = currentIndex else { if let first = queue.first { playQueueItem(first.id, origin: origin) }; return }
@@ -2084,7 +2155,10 @@ final class AppModel {
         Task {
             do {
                 let updated = try await performLibraryWork { store in try store.setRating(trackID: track.id, rating: value); return try store.track(id: track.id) }
-                if let updated { patchLibraryTracks([updated], kind: .rating) }
+                if let updated {
+                    patchLibraryTracks([updated], kind: .rating)
+                    syncRatingToOpenSubsonic(track: updated, rating: value)
+                }
             }
             catch { fail("Could not save rating", error.localizedDescription) }
         }
@@ -2102,7 +2176,7 @@ final class AppModel {
         }
     }
 
-    private var playbackMediaKind: PlaybackEventLog.MediaKind {
+    var playbackMediaKind: PlaybackEventLog.MediaKind {
         guard let track = currentTrack, let kind = sourcesByID[track.sourceID]?.kind else { return .unknown }
         switch kind {
         case .local: return .localFile
@@ -2138,7 +2212,7 @@ final class AppModel {
         guard incident.occurrenceID == playbackGeneration else { return }
         playbackTask?.cancel(); playbackTask = nil; playbackIntentQueueID = nil
         activeStream?.close(); activeStream = nil; activePlaybackResource = nil
-        scrobbling?.suspend(); resetArrowSeek()
+        scrobbling?.suspend(); listenBrainz?.suspend(); resetArrowSeek()
         player.failStalledPlayback(currentIsRadio
             ? "The radio stopped making progress. Reconnect to listen live."
             : "Playback stopped making progress. Press Play to retry, or choose another track.")
@@ -2153,8 +2227,11 @@ final class AppModel {
         } else { bufferFraction = nil }
         if streamingBufferFraction != bufferFraction { streamingBufferFraction = bufferFraction }
         player.setTransportBuffering(bufferFraction != nil)
-        scrobbling?.update(isPlaying: player.state == .playing, isBuffering: player.state == .buffering || streamingBufferFraction != nil,
+        let isBuffering = player.state == .buffering || streamingBufferFraction != nil
+        scrobbling?.update(isPlaying: player.state == .playing, isBuffering: isBuffering,
                            position: player.position, duration: player.duration)
+        listenBrainz?.update(isPlaying: player.state == .playing, isBuffering: isBuffering,
+                             position: player.position, duration: player.duration)
         if player.state == .playing, !currentIsRadio, let track = currentTrack {
             heardSeconds += 1
             let duration = player.duration > 0 ? player.duration : track.duration
@@ -2231,7 +2308,7 @@ final class AppModel {
         }) { monitors.append(monitor) }
     }
 
-    private func updateNowPlaying(state: PlaybackState? = nil) {
+    func updateNowPlaying(state: PlaybackState? = nil) {
         let playbackState = state ?? player.state
         guard let track = currentTrack else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
         if currentIsRadio {
