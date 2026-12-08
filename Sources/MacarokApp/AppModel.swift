@@ -78,11 +78,27 @@ final class AppModel {
                 let archiveSources = sources.filter { $0.kind == .internetArchive }
                 if !archiveSources.isEmpty { startRefresh(sources: archiveSources) }
             }
+            if oldValue.ai.enabled != settings.ai.enabled {
+                if settings.ai.enabled {
+                    aiAssistant.activateIfNeeded(configuration: settings.ai, model: self)
+                } else {
+                    aiAssistant.deactivate()
+                    if centerPage == .ai { centerPage = .playing }
+                }
+            }
         }
     }
+    let aiAssistant = AIAssistantController()
     var showsEqualizer = false
     var showsSmartPlaylists = false
     var showsOpenSubsonicSync = false
+    var showsOnboarding = false
+
+    func replayOnboarding() {
+        openMainWindow?()
+        NSApp.activate(ignoringOtherApps: true)
+        showsOnboarding = true
+    }
     var smartPlaylists: [SmartPlaylistRecord] = []
     var radioSongHistory: [RadioBroadcastHistoryItem] = []
     var availableAudioOutputDevices: [AudioOutputDevice] = []
@@ -91,6 +107,8 @@ final class AppModel {
     var sleepTimerEndsAt: Date?
     var sleepTimerRemaining: TimeInterval?
     @ObservationIgnored var sleepTimerTask: Task<Void, Never>?
+    @ObservationIgnored var voiceDuckingTask: Task<Void, Never>?
+    var isVoiceDucked = false
     var sources: [SourceRecord] = [] {
         didSet {
             guard oldValue != sources else { return }
@@ -138,6 +156,7 @@ final class AppModel {
         didSet { contextModeDidChange(from: oldValue) }
     }
     var contextPage: ContextPage = .home
+    var previousNonAICenterPage: CenterPage = .home
     var homeFilter: HomeFilter = .all
     var contextTab = "Overview"
     var metadataEditingSession: MetadataEditingSession? {
@@ -511,6 +530,12 @@ final class AppModel {
             applyAudioSettingsToPlayer()
             refreshAudioOutputDevices()
             await reloadSmartPlaylists()
+            if settings.ai.enabled {
+                aiAssistant.activateIfNeeded(configuration: settings.ai, model: self)
+            }
+            if registerSystemControls && !settings.hasCompletedOnboarding {
+                showsOnboarding = true
+            }
             player.onCompletion = { [weak self] in
                 guard let self else { return }
                 self.playbackDiagnostics.record(.completed, occurrenceID: self.playbackGeneration, media: self.playbackMediaKind)
@@ -813,7 +838,7 @@ final class AppModel {
     /// The inspected library item; the library list highlights it natively.
     var librarySelection: LibraryItemID? {
         switch contextPage {
-        case .home: nil
+        case .home, .ai: nil
         case .track: selectedTrackID.map(LibraryItemID.track)
         case .album: selectedAlbumID.flatMap { id in (selectedAlbumSourceID ?? sourceID).map { .album(StableID.make($0, "album", id)) } }
         case .artist: selectedArtist.map { .artist(LibraryArtistGroup.normalizedName($0)) }
@@ -1192,6 +1217,8 @@ final class AppModel {
 
     func finishPlaybackAccess() async {
         sleepTimerTask?.cancel(); sleepTimerTask = nil
+        voiceDuckingTask?.cancel(); voiceDuckingTask = nil
+        aiAssistant.stopRoutineScheduler()
         menuBarController?.stop()
         stopAutomaticSourceRefresh()
         watcherSetupTask?.cancel(); watcherGeneration = UUID()
@@ -1986,6 +2013,38 @@ final class AppModel {
         return prepared.url
     }
 
+    /// Prepares a local file URL suitable for Chromaprint (`fpcalc`) audio fingerprinting.
+    /// Supports both local library files and remote OpenSubsonic/Navidrome tracks (cached to a temporary file that callers should remove when `isTemporary` is true).
+    func prepareIdentificationAudio(for track: TrackRecord) async throws -> (url: URL, isTemporary: Bool) {
+        guard !track.isCUETrack else { throw AudioIdentificationError.cueSegmentUnsupported }
+        guard let source = sourcesByID[track.sourceID] else {
+            throw AudioIdentificationError.localFileRequired
+        }
+        switch source.kind {
+        case .local:
+            let url = try await prepareIdentificationFile(for: track)
+            return (url, false)
+        case .openSubsonic:
+            guard let remoteID = track.remoteID, !remoteID.isEmpty else {
+                throw AudioIdentificationError.localFileRequired
+            }
+            let client = try await subsonicClient(source)
+            let streamURL = try client.streamURL(songID: remoteID)
+            let data = try await transport(for: source).data(from: streamURL)
+            try Task.checkCancellation()
+            let ext = track.format.lowercased().filter(\.isLetter)
+            let suffix = ext.isEmpty ? "audio" : ext
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("MacarokIdentify-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let tempFile = dir.appendingPathComponent("track.\(suffix)")
+            try data.write(to: tempFile, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempFile.path)
+            return (tempFile, true)
+        default:
+            throw AudioIdentificationError.localFileRequired
+        }
+    }
+
     @discardableResult func accessFolder(_ source: SourceRecord) async -> URL? {
         guard let prepared = try? await playbackPreparation.resolveSource(source), !Task.isCancelled,
               sourcesByID[source.id] == source else { return nil }
@@ -2277,6 +2336,17 @@ final class AppModel {
         KeyboardShortcuts.onKeyUp(for: .nextTrack) { [weak self] in self?.advance() }
         KeyboardShortcuts.onKeyUp(for: .previousTrack) { [weak self] in self?.previous() }
         KeyboardShortcuts.onKeyUp(for: .showMacarok) { [weak self] in self?.showMainWindow() }
+        KeyboardShortcuts.onKeyUp(for: .showAIAssistant) { [weak self] in
+            guard let self, self.settings.ai.enabled else { return }
+            self.showMainWindow()
+            self.showAIAssistant()
+        }
+        KeyboardShortcuts.onKeyUp(for: .aiPushToTalk) { [weak self] in
+            guard let self, self.settings.ai.enabled, self.settings.ai.voicePushToTalkEnabled else { return }
+            self.showMainWindow()
+            self.selectCenterPage(.ai)
+            self.aiAssistant.toggleVoiceRecording(model: self)
+        }
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp], handler: { [weak self] event in
             guard let self else { return event }
             if event.type == .keyUp {
@@ -2299,7 +2369,7 @@ final class AppModel {
                   NSApp.keyWindow?.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
             let editing = NSApp.keyWindow?.firstResponder is NSTextView || PlaybackArrowKeys.webView(for: NSApp.keyWindow?.firstResponder) != nil
             if !editing, let shortcut = KeyboardShortcuts.Shortcut(event: event) {
-                for name in ["playPause", "previousTrack", "nextTrack", "addToPlaylist", "search", "showCurrentTrack"] where self.localShortcut(name) == shortcut {
+                for name in ["playPause", "previousTrack", "nextTrack", "addToPlaylist", "search", "showCurrentTrack", "showAIAssistant"] where self.localShortcut(name) == shortcut {
                     self.performLocalShortcut(name)
                     return nil
                 }

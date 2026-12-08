@@ -151,6 +151,41 @@ final class LastFMTests: XCTestCase {
         XCTAssertEqual(try store.lastFMSummary(accountID: "account-b").pending, 1)
     }
 
+    func testUserProfileRecentTracksAndTopChartsParseLastFMResponses() async throws {
+        let fixture = LastFMHTTPFixture(replies: [
+            #"{"user":{"name":"arthur","realname":"Arthur","country":"France","playcount":"42100","artist_count":"950","album_count":"2100","track_count":"8800","url":"https://www.last.fm/user/arthur"}}"#,
+            ##"{"recenttracks":{"track":[{"name":"So What","artist":{"#text":"Miles Davis"},"album":{"#text":"Kind of Blue"},"@attr":{"nowplaying":"true"}},{"name":"Blue in Green","artist":{"#text":"Miles Davis"},"album":{"#text":"Kind of Blue"},"date":{"#text":"08 Dec 2026, 10:00"}}]}}"##,
+            #"{"topartists":{"artist":[{"name":"Miles Davis","playcount":"812","@attr":{"rank":"1"}}]}}"#,
+            #"{"topalbums":{"album":[{"name":"Kind of Blue","artist":{"name":"Miles Davis"},"playcount":"320","@attr":{"rank":"1"}}]}}"#,
+            #"{"toptracks":{"track":[{"name":"So What","artist":{"name":"Miles Davis"},"playcount":"95","@attr":{"rank":"1"}}]}}"#,
+            ##"{"lovedtracks":{"track":[{"name":"Naima","artist":{"name":"John Coltrane"},"date":{"#text":"01 Dec 2026, 20:00"}}]}}"##
+        ])
+        let client = LastFMClient(credentials: application(), transport: { try await fixture.send($0) })
+
+        let info = try await client.userInfo(username: "arthur")
+        XCTAssertEqual(info.username, "arthur")
+        XCTAssertEqual(info.playcount, 42_100)
+        XCTAssertEqual(info.artistCount, 950)
+
+        let recent = try await client.recentTracks(username: "arthur", limit: 10)
+        XCTAssertEqual(recent.count, 2)
+        XCTAssertTrue(recent[0].nowPlaying)
+        XCTAssertEqual(recent[1].title, "Blue in Green")
+
+        let artists = try await client.topArtists(username: "arthur", period: .oneMonth, limit: 5)
+        XCTAssertEqual(artists.first, LastFMRankedItem(rank: 1, name: "Miles Davis", artist: nil, playcount: 812))
+
+        let albums = try await client.topAlbums(username: "arthur", period: .overall, limit: 5)
+        XCTAssertEqual(albums.first, LastFMRankedItem(rank: 1, name: "Kind of Blue", artist: "Miles Davis", playcount: 320))
+
+        let tracks = try await client.topTracks(username: "arthur", period: .sevenDay, limit: 5)
+        XCTAssertEqual(tracks.first, LastFMRankedItem(rank: 1, name: "So What", artist: "Miles Davis", playcount: 95))
+
+        let loved = try await client.lovedTracks(username: "arthur", limit: 5)
+        XCTAssertEqual(loved.first?.title, "Naima")
+        XCTAssertEqual(loved.first?.artist, "John Coltrane")
+    }
+
     private func application() -> LastFMAppCredentials { .init(apiKey: String(repeating: "a", count: 32), sharedSecret: String(repeating: "b", count: 32)) }
     private func snapshot(duration: Double = 120) -> LastFMTrackSnapshot { .init(track: TrackRecord(sourceID: "source", title: "Test Track", artist: "Test Artist", album: "Test Album", duration: duration)) }
     private func decodeForm(_ request: URLRequest) -> [String: String] {

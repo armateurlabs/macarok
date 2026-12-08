@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import KeyboardShortcuts
+import MacarokAI
 import MacarokAudio
 import MacarokCore
 
@@ -38,7 +39,7 @@ enum LibraryView: String, CaseIterable, Identifiable {
     }
 }
 
-enum ContextPage { case home, track, album, artist, folder }
+enum ContextPage { case home, track, album, artist, folder, ai }
 
 enum PodcastHubMode: String, CaseIterable, Identifiable {
     case browse, subscribed
@@ -47,9 +48,15 @@ enum PodcastHubMode: String, CaseIterable, Identifiable {
 }
 
 enum CenterPage: String, CaseIterable, Identifiable {
-    case home, playing
+    case home, playing, ai
     var id: String { rawValue }
-    var title: String { self == .home ? "Home" : "Playing" }
+    var title: String {
+        switch self {
+        case .home: "Home"
+        case .playing: "Playing"
+        case .ai: "AI Assistant"
+        }
+    }
 }
 
 enum HomeFilter: String, CaseIterable, Identifiable {
@@ -128,6 +135,11 @@ struct AppPreferences: Codable {
     var spokenPlaybackRate: Double = 1.0
     var audioOutputDeviceUID: String? = nil
     var openSubsonicSyncStars = false
+    var showLibraryPanel = true
+    var showPlaylistPanel = true
+    var showAIChatListPanel = true
+    var hasCompletedOnboarding = false
+    var ai = AIConfiguration()
     var buffer: Double? { customBuffer ? min(120, max(1, bufferSeconds)) : nil }
 
     init() {}
@@ -140,6 +152,7 @@ struct AppPreferences: Codable {
         case similarMixFollow, archiveQuality, podcastRefreshInterval
         case replayGainMode, replayGainPreamp, equalizer, customEqualizerPresets
         case musicPlaybackRate, spokenPlaybackRate, audioOutputDeviceUID, openSubsonicSyncStars
+        case showLibraryPanel, showPlaylistPanel, showAIChatListPanel, hasCompletedOnboarding, ai
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -168,6 +181,11 @@ struct AppPreferences: Codable {
         spokenPlaybackRate = min(3.0, max(0.5, (try? values.decodeIfPresent(Double.self, forKey: .spokenPlaybackRate)) ?? 1.0))
         audioOutputDeviceUID = try? values.decodeIfPresent(String.self, forKey: .audioOutputDeviceUID)
         openSubsonicSyncStars = (try? values.decodeIfPresent(Bool.self, forKey: .openSubsonicSyncStars)) ?? false
+        showLibraryPanel = (try? values.decodeIfPresent(Bool.self, forKey: .showLibraryPanel)) ?? true
+        showPlaylistPanel = (try? values.decodeIfPresent(Bool.self, forKey: .showPlaylistPanel)) ?? true
+        showAIChatListPanel = (try? values.decodeIfPresent(Bool.self, forKey: .showAIChatListPanel)) ?? true
+        hasCompletedOnboarding = (try? values.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding)) ?? false
+        ai = (try? values.decodeIfPresent(AIConfiguration.self, forKey: .ai)) ?? AIConfiguration()
     }
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -194,6 +212,11 @@ struct AppPreferences: Codable {
         try values.encode(spokenPlaybackRate, forKey: .spokenPlaybackRate)
         try values.encodeIfPresent(audioOutputDeviceUID, forKey: .audioOutputDeviceUID)
         try values.encode(openSubsonicSyncStars, forKey: .openSubsonicSyncStars)
+        try values.encode(showLibraryPanel, forKey: .showLibraryPanel)
+        try values.encode(showPlaylistPanel, forKey: .showPlaylistPanel)
+        try values.encode(showAIChatListPanel, forKey: .showAIChatListPanel)
+        try values.encode(hasCompletedOnboarding, forKey: .hasCompletedOnboarding)
+        try values.encode(ai, forKey: .ai)
     }
 
     static func load() -> Self {
@@ -208,6 +231,8 @@ extension KeyboardShortcuts.Name {
     static let nextTrack = Self("nextTrack")
     static let previousTrack = Self("previousTrack")
     static let showMacarok = Self("showMacarok")
+    static let showAIAssistant = Self("showAIAssistant")
+    static let aiPushToTalk = Self("aiPushToTalk", initial: .init(.space, modifiers: [.option]))
 }
 
 extension Double {

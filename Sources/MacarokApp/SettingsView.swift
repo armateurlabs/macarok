@@ -4,7 +4,7 @@ import MacarokAudio
 import MacarokCore
 import SwiftUI
 
-enum SettingsTab: Hashable { case general, playback, shortcuts, sources, podcasts, scrobbling, about }
+enum SettingsTab: Hashable { case general, playback, shortcuts, sources, podcasts, scrobbling, ai, about }
 
 struct SettingsView: View {
     @Bindable var model: AppModel
@@ -29,9 +29,12 @@ struct SettingsView: View {
             sources.tag(SettingsTab.sources).tabItem { Label("Sources", systemImage: "externaldrive.connected.to.line.below") }
             PodcastSettingsView(model: model, podcasts: model.podcasts).tag(SettingsTab.podcasts).tabItem { Label { Text("Podcasts") } icon: { Image(nsImage: PodcastSourceIcon.settingsImage).renderingMode(.template) } }
             ServicesSettingsView(model: model).tag(SettingsTab.scrobbling).tabItem { Label("Services", systemImage: "network") }
-            AboutSettingsView(updates: model.updates).tag(SettingsTab.about).tabItem { Label("About", systemImage: "info.circle") }
+            AISettingsView(model: model).tag(SettingsTab.ai).tabItem { Label("AI", systemImage: "sparkles") }
+            AboutSettingsView(updates: model.updates, onReplayOnboarding: {
+                model.replayOnboarding()
+            }).tag(SettingsTab.about).tabItem { Label("About", systemImage: "info.circle") }
         }
-        .frame(width: 650, height: 555)
+        .frame(width: 680, height: 565)
         .onChange(of: model.requestedSettingsTab, initial: true) { _, tab in
             guard let tab else { return }
             selectedTab = tab
@@ -201,6 +204,7 @@ struct SettingsView: View {
                 localRecorder("Add to Playlist", key: "addToPlaylist", fallback: .init(.return, modifiers: [.command]))
                 localRecorder("Search Library", key: "search", fallback: .init(.f, modifiers: [.command]))
                 localRecorder("Show Current Track", key: "showCurrentTrack", fallback: .init(.l, modifiers: [.command]))
+                localRecorder("Show AI Assistant", key: "showAIAssistant", fallback: .init(.a, modifiers: [.command, .shift]))
                 Button("Restore In-App Defaults") { model.settings.localShortcuts = [:] }
             }
             Section("Global") {
@@ -208,6 +212,8 @@ struct SettingsView: View {
                 KeyboardShortcuts.Recorder("Next Track", name: .nextTrack)
                 KeyboardShortcuts.Recorder("Previous Track", name: .previousTrack)
                 KeyboardShortcuts.Recorder("Show Macarok", name: .showMacarok)
+                KeyboardShortcuts.Recorder("Show AI Assistant", name: .showAIAssistant)
+                KeyboardShortcuts.Recorder("AI Push-to-Talk", name: .aiPushToTalk)
                 Text("Choose a combination to enable a global shortcut. Clear it to disable it.").font(.caption).foregroundStyle(.secondary)
             }
         }.formStyle(.grouped)

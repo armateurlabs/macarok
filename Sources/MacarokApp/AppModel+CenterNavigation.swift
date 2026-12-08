@@ -1,12 +1,52 @@
 import Foundation
+import KeyboardShortcuts
 import MacarokCore
+
+extension Notification.Name {
+    static let macarokFocusAIComposer = Notification.Name("Macarok.focusAIComposer")
+}
 
 extension AppModel {
     func recordUserCenterNavigation() { playingAutoSwitchPolicy.recordUserNavigation() }
 
     func selectCenterPage(_ page: CenterPage) {
+        if page == .ai, centerPage != .ai {
+            previousNonAICenterPage = centerPage
+        } else if page != .ai {
+            previousNonAICenterPage = page
+        }
         recordUserCenterNavigation()
         centerPage = page
+    }
+
+    func showAIAssistant() {
+        guard settings.ai.enabled else { return }
+        if centerPage != .ai {
+            selectCenterPage(.ai)
+        }
+        NotificationCenter.default.post(name: .macarokFocusAIComposer, object: nil)
+    }
+
+    func toggleAIAssistant() {
+        guard settings.ai.enabled else { return }
+        if centerPage == .ai {
+            let fallback: CenterPage = previousNonAICenterPage == .ai
+                ? (currentTrack != nil ? .playing : .home)
+                : previousNonAICenterPage
+            selectCenterPage(fallback)
+        } else {
+            showAIAssistant()
+        }
+    }
+
+    var aiAssistantShortcutDisplay: String? {
+        if let shortcut = localShortcut("showAIAssistant") {
+            return shortcut.description
+        }
+        if let global = KeyboardShortcuts.getShortcut(for: .showAIAssistant) {
+            return global.description
+        }
+        return nil
     }
 
     func selectHomeFilter(_ filter: HomeFilter) {
@@ -37,17 +77,33 @@ extension AppModel {
 
     func showPlayingForPlaybackStart(origin: PlaybackStartOrigin) {
         if playingAutoSwitchPolicy.acceptStart(mode: settings.playingAutoSwitchMode,
-                                               origin: origin, editing: isEditingContext) {
+                                               origin: origin, editing: isEditingContext || centerPage == .ai) {
             centerPage = .playing
         }
     }
 
     var centerPage: CenterPage {
-        get { contextPage == .home ? .home : .playing }
+        get {
+            switch contextPage {
+            case .home: return .home
+            case .ai: return settings.ai.enabled ? .ai : .playing
+            default: return .playing
+            }
+        }
         set {
-            if newValue == .home { contextPage = .home }
-            else {
-                if contextPage == .home { contextPage = .track }
+            switch newValue {
+            case .home:
+                contextPage = .home
+            case .ai:
+                if settings.ai.enabled {
+                    contextPage = .ai
+                    aiAssistant.activateIfNeeded(configuration: settings.ai)
+                } else {
+                    if contextPage == .home || contextPage == .ai { contextPage = .track }
+                    followPlaybackContext()
+                }
+            case .playing:
+                if contextPage == .home || contextPage == .ai { contextPage = .track }
                 followPlaybackContext()
             }
         }

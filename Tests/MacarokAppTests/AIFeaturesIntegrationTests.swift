@@ -1,0 +1,176 @@
+import Foundation
+import XCTest
+@testable import MacarokAI
+@testable import MacarokApp
+@testable import MacarokCore
+
+@MainActor
+final class AIFeaturesIntegrationTests: XCTestCase {
+    func testSubsonicAndMetadataToolDefinitionsAndRiskGating() {
+        var config = AIConfiguration()
+        config.navidromeMCPEnabled = true
+        config.navidromeMCPAllowWrite = false
+
+        let readOnlyTools = MacarokAIToolKit.toolDefinitions(for: config)
+        let names = Set(readOnlyTools.map(\.name))
+        XCTAssertTrue(names.contains("search_subsonic"))
+        XCTAssertTrue(names.contains("get_subsonic_genres"))
+        XCTAssertTrue(names.contains("sync_subsonic_playlists"))
+        XCTAssertFalse(names.contains("star_or_rate_subsonic"))
+        XCTAssertTrue(names.contains("audit_library_metadata"))
+        XCTAssertTrue(names.contains("propose_metadata_edits"))
+        XCTAssertTrue(names.contains("apply_metadata_edits"))
+        XCTAssertTrue(names.contains("identify_track_audio"))
+        XCTAssertTrue(names.contains("search_musicbrainz"))
+        XCTAssertTrue(names.contains("request_manual_identification"))
+        XCTAssertTrue(names.contains("list_ai_routines"))
+        XCTAssertTrue(names.contains("manage_ai_routine"))
+        XCTAssertTrue(names.contains("subscribe_podcast"))
+
+        // Dynamic risk for sync_subsonic_playlists
+        XCTAssertEqual(MacarokAIToolKit.risk(for: "sync_subsonic_playlists", in: readOnlyTools, argumentsJSON: #"{"action":"list"}"#), .readOnly)
+        XCTAssertEqual(MacarokAIToolKit.risk(for: "sync_subsonic_playlists", in: readOnlyTools, argumentsJSON: #"{"action":"import"}"#), .interactive)
+        XCTAssertEqual(MacarokAIToolKit.risk(for: "sync_subsonic_playlists", in: readOnlyTools, argumentsJSON: #"{"action":"export_active"}"#), .destructive)
+
+        // Enabling write exposes star_or_rate_subsonic as destructive
+        config.navidromeMCPAllowWrite = true
+        let writeTools = MacarokAIToolKit.toolDefinitions(for: config)
+        XCTAssertEqual(MacarokAIToolKit.risk(for: "star_or_rate_subsonic", in: writeTools), .destructive)
+    }
+
+    func testMetadataAuditProposalAndActionCardExtraction() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("AIFeatures-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try LibraryStore(url: dir.appendingPathComponent("library.sqlite"))
+        let source = SourceRecord(id: "src-local", kind: .local, name: "Music", location: dir.absoluteString)
+        let track1 = TrackRecord(
+            id: "t-1",
+            sourceID: source.id,
+            albumID: "alb-1",
+            title: "Blue in Green",
+            artist: "Miles Davis",
+            albumArtist: "Miles Davis",
+            album: "Kind of Blue",
+            year: nil,
+            genre: nil,
+            trackNumber: nil,
+            duration: 337,
+            format: "FLAC"
+        )
+        try store.saveSource(source)
+        try store.upsertTracks([track1])
+
+        let model = AppModel(store: store, preferences: AppPreferences(), registerSystemControls: false)
+        await model.start()
+        defer {
+            model.aiAssistant.stopRoutineScheduler()
+            model.stopPlayback(clearCurrent: true)
+        }
+
+        // 1. Audit finds missing genre, year, track number
+        let auditOut = await MacarokAIToolKit.execute(
+            toolName: "audit_library_metadata",
+            argumentsJSON: #"{"issue":"all","limit":10}"#,
+            model: model
+        )
+        XCTAssertTrue(auditOut.contains("missing_genre"))
+        XCTAssertTrue(auditOut.contains("missing_year"))
+        XCTAssertTrue(auditOut.contains("t-1"))
+
+        // 2. Propose edits generates a structured diff card without mutating library
+        let proposeArgs = #"{"title":"Fix Kind of Blue tags","source":"MusicBrainz","edits":[{"trackID":"t-1","year":1959,"genre":"Jazz","trackNumber":3,"reason":"Standard release metadata"}]}"#
+        let proposeOut = await MacarokAIToolKit.execute(
+            toolName: "propose_metadata_edits",
+            argumentsJSON: proposeArgs,
+            model: model
+        )
+        let proposal = MacarokAIToolKit.extractMetadataProposal(fromToolName: "propose_metadata_edits", outputJSON: proposeOut)
+        XCTAssertEqual(proposal?.title, "Fix Kind of Blue tags")
+        XCTAssertEqual(proposal?.items.count, 1)
+        XCTAssertEqual(proposal?.items.first?.changes.count, 3)
+        XCTAssertEqual(proposal?.status, "pending")
+        // Verify original track was NOT mutated yet
+        XCTAssertNil(model.tracks.first?.genre)
+
+        // 3. Action cards extracted from search_library
+        let searchOut = await MacarokAIToolKit.execute(
+            toolName: "search_library",
+            argumentsJSON: #"{"query":"Blue in Green"}"#,
+            model: model
+        )
+        let cards = MacarokAIToolKit.extractActionCards(fromToolName: "search_library", outputJSON: searchOut, model: model)
+        XCTAssertEqual(cards.count, 1)
+        XCTAssertEqual(cards.first?.kind, "track")
+        XCTAssertEqual(cards.first?.trackIDs, ["t-1"])
+
+        // 4. Manual identification card extraction
+        let manualOut = await MacarokAIToolKit.execute(
+            toolName: "request_manual_identification",
+            argumentsJSON: #"{"tracks":[{"trackID":"t-1","reason":"Unknown track title"}]}"#,
+            model: model
+        )
+        let manualCards = MacarokAIToolKit.extractActionCards(fromToolName: "request_manual_identification", outputJSON: manualOut, model: model)
+        XCTAssertEqual(manualCards.count, 1)
+        XCTAssertEqual(manualCards.first?.kind, "identify")
+        XCTAssertEqual(manualCards.first?.trackIDs, ["t-1"])
+
+        // 5. Drag-and-drop attachment resolution
+        model.attachDroppedLibraryItems([LibraryItemID.track("t-1")])
+        XCTAssertEqual(model.aiAssistant.pendingAttachments.count, 1)
+        XCTAssertEqual(model.aiAssistant.pendingAttachments.first?.kind, "track")
+        XCTAssertEqual(model.aiAssistant.pendingAttachments.first?.title, "Blue in Green")
+    }
+
+    func testVoiceAutoDuckingPreservesSavedVolume() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("AIDucking-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try LibraryStore(url: dir.appendingPathComponent("library.sqlite"))
+        let model = AppModel(store: store, preferences: AppPreferences(), registerSystemControls: false)
+        await model.start()
+        defer {
+            model.aiAssistant.stopRoutineScheduler()
+            model.stopPlayback(clearCurrent: true)
+        }
+
+        model.settings.volume = 0.8
+        model.player.volume = 0.8
+
+        model.beginVoiceDucking(factor: 0.15)
+        XCTAssertTrue(model.isVoiceDucked)
+        try? await Task.sleep(for: .milliseconds(320))
+        XCTAssertEqual(model.settings.volume, 0.8, accuracy: 0.001, "settings.volume must never be overwritten by ducking")
+        XCTAssertEqual(model.player.volume, 0.12, accuracy: 0.03)
+
+        model.endVoiceDucking()
+        XCTAssertFalse(model.isVoiceDucked)
+        try? await Task.sleep(for: .milliseconds(380))
+        XCTAssertEqual(model.player.volume, 0.8, accuracy: 0.03)
+    }
+
+    func testAIAssistantShortcutAndToggleNavigation() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("AIShortcut-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try LibraryStore(url: dir.appendingPathComponent("library.sqlite"))
+        let model = AppModel(store: store, preferences: AppPreferences(), registerSystemControls: false)
+        await model.start()
+        defer { model.aiAssistant.stopRoutineScheduler() }
+
+        XCTAssertNotNil(model.localShortcut("showAIAssistant"))
+        XCTAssertNotNil(model.aiAssistantShortcutDisplay)
+
+        model.selectCenterPage(.playing)
+        XCTAssertEqual(model.centerPage, .playing)
+
+        // Toggling opens AI Assistant and remembers previous non-AI page
+        model.toggleAIAssistant()
+        XCTAssertEqual(model.centerPage, .ai)
+
+        // Toggling again returns to previous non-AI page
+        model.toggleAIAssistant()
+        XCTAssertEqual(model.centerPage, .playing)
+
+        // Local shortcut invokes showAIAssistant()
+        model.performLocalShortcut("showAIAssistant")
+        XCTAssertEqual(model.centerPage, .ai)
+    }
+}

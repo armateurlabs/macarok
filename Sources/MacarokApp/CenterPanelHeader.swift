@@ -8,16 +8,21 @@ struct CenterPanelHeader: View {
     var body: some View {
         VStack(spacing: 0) {
             PanelHeader {
-                CenterSegmentedPicker(selection: Binding(get: { model.centerPage == .home ? 0 : 1 }, set: {
-                    model.selectCenterPage($0 == 0 ? .home : .playing)
-                }), labels: ["Home", "Playing"], label: "Center panel", identifier: "centerPagePicker", maximumWidth: 208)
-                .frame(width: 208).frame(maxWidth: .infinity)
+                let pages: [CenterPage] = model.settings.ai.enabled ? [.home, .playing, .ai] : [.home, .playing]
+                let pickerWidth: CGFloat = model.settings.ai.enabled ? 312 : 208
+                CenterSegmentedPicker(selection: Binding(get: { pages.firstIndex(of: model.centerPage) ?? 0 }, set: { index in
+                    guard pages.indices.contains(index) else { return }
+                    model.selectCenterPage(pages[index])
+                }), labels: pages.map(\.title), label: "Center panel", identifier: "centerPagePicker", maximumWidth: pickerWidth)
+                .frame(width: pickerWidth).frame(maxWidth: .infinity)
             }.accessibilityIdentifier("contextPanelHeader")
 
             PanelHeader {
                 Group {
                     // A show's Home has no recent/most-played sections; the row stays for a stable layout.
-                    if model.centerPage == .home && (model.focusedPodcastShowID != nil || model.libraryScope == .podcasts) {
+                    if model.centerPage == .ai {
+                        Color.clear
+                    } else if model.centerPage == .home && (model.focusedPodcastShowID != nil || model.libraryScope == .podcasts) {
                         Color.clear
                     } else if model.centerPage == .playing && (model.isPodcastTrack(model.playingContextTrack) || model.isRadioTrack(model.playingContextTrack)) {
                         Color.clear

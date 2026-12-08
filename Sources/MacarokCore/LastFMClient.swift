@@ -106,6 +106,58 @@ public struct LastFMSubmissionOutcome: Sendable, Equatable {
     public init(id: String, ignoredCode: Int, message: String) { self.id = id; self.ignoredCode = ignoredCode; self.message = message }
 }
 
+public enum LastFMPeriod: String, Codable, CaseIterable, Sendable {
+    case overall
+    case sevenDay = "7day"
+    case oneMonth = "1month"
+    case threeMonth = "3month"
+    case sixMonth = "6month"
+    case twelveMonth = "12month"
+}
+
+public struct LastFMUserInfo: Sendable, Equatable {
+    public var username: String
+    public var realName: String
+    public var country: String
+    public var playcount: Int
+    public var artistCount: Int
+    public var albumCount: Int
+    public var trackCount: Int
+    public var url: String
+
+    public init(username: String, realName: String = "", country: String = "",
+                playcount: Int = 0, artistCount: Int = 0, albumCount: Int = 0,
+                trackCount: Int = 0, url: String = "") {
+        self.username = username; self.realName = realName; self.country = country
+        self.playcount = playcount; self.artistCount = artistCount; self.albumCount = albumCount
+        self.trackCount = trackCount; self.url = url
+    }
+}
+
+public struct LastFMRecentTrack: Sendable, Equatable {
+    public var title: String
+    public var artist: String
+    public var album: String
+    public var nowPlaying: Bool
+    public var dateText: String?
+
+    public init(title: String, artist: String, album: String = "", nowPlaying: Bool = false, dateText: String? = nil) {
+        self.title = title; self.artist = artist; self.album = album
+        self.nowPlaying = nowPlaying; self.dateText = dateText
+    }
+}
+
+public struct LastFMRankedItem: Sendable, Equatable {
+    public var rank: Int
+    public var name: String
+    public var artist: String?
+    public var playcount: Int
+
+    public init(rank: Int, name: String, artist: String? = nil, playcount: Int = 0) {
+        self.rank = rank; self.name = name; self.artist = artist; self.playcount = playcount
+    }
+}
+
 public enum LastFMError: LocalizedError, Sendable {
     case invalidConfiguration
     case invalidResponse
@@ -234,6 +286,82 @@ public actor LastFMClient {
         guard let best = images.min(by: { (order.firstIndex(of: $0.0) ?? 9) < (order.firstIndex(of: $1.0) ?? 9) }) else { return nil }
         let name = info["name"] as? String ?? artist
         return ArtistImageCandidate(title: name, detail: "Last.fm", origin: "Last.fm", thumbnailURL: images.first { $0.0 == "large" }?.1 ?? best.1, imageURL: best.1)
+    }
+
+    // MARK: - Connected User Profile & Charts
+
+    public func userInfo(username: String) async throws -> LastFMUserInfo {
+        let value = try await request(method: "user.getInfo", parameters: ["user": username])
+        guard let user = value["user"] as? [String: Any] else { throw LastFMError.invalidResponse }
+        return LastFMUserInfo(
+            username: user["name"] as? String ?? username,
+            realName: user["realname"] as? String ?? "",
+            country: user["country"] as? String ?? "",
+            playcount: Self.integer(user["playcount"]) ?? 0,
+            artistCount: Self.integer(user["artist_count"]) ?? 0,
+            albumCount: Self.integer(user["album_count"]) ?? 0,
+            trackCount: Self.integer(user["track_count"]) ?? 0,
+            url: user["url"] as? String ?? ""
+        )
+    }
+
+    public func recentTracks(username: String, limit: Int = 20) async throws -> [LastFMRecentTrack] {
+        let clamped = max(1, min(50, limit))
+        let value = try await request(method: "user.getRecentTracks", parameters: ["user": username, "limit": String(clamped)])
+        return Self.list((value["recenttracks"] as? [String: Any])?["track"]).compactMap { item in
+            guard let title = item["name"] as? String else { return nil }
+            let artist = (item["artist"] as? [String: Any])?["#text"] as? String
+                ?? (item["artist"] as? [String: Any])?["name"] as? String
+                ?? (item["artist"] as? String) ?? ""
+            let album = (item["album"] as? [String: Any])?["#text"] as? String ?? ""
+            let attrs = item["@attr"] as? [String: Any]
+            let nowPlaying = (attrs?["nowplaying"] as? String) == "true"
+            let dateText = (item["date"] as? [String: Any])?["#text"] as? String
+            return LastFMRecentTrack(title: title, artist: artist, album: album, nowPlaying: nowPlaying, dateText: dateText)
+        }
+    }
+
+    public func topArtists(username: String, period: LastFMPeriod = .overall, limit: Int = 15) async throws -> [LastFMRankedItem] {
+        let clamped = max(1, min(50, limit))
+        let value = try await request(method: "user.getTopArtists", parameters: ["user": username, "period": period.rawValue, "limit": String(clamped)])
+        return Self.list((value["topartists"] as? [String: Any])?["artist"]).enumerated().compactMap { idx, item in
+            guard let name = item["name"] as? String else { return nil }
+            let rank = Self.integer((item["@attr"] as? [String: Any])?["rank"]) ?? (idx + 1)
+            return LastFMRankedItem(rank: rank, name: name, artist: nil, playcount: Self.integer(item["playcount"]) ?? 0)
+        }
+    }
+
+    public func topAlbums(username: String, period: LastFMPeriod = .overall, limit: Int = 15) async throws -> [LastFMRankedItem] {
+        let clamped = max(1, min(50, limit))
+        let value = try await request(method: "user.getTopAlbums", parameters: ["user": username, "period": period.rawValue, "limit": String(clamped)])
+        return Self.list((value["topalbums"] as? [String: Any])?["album"]).enumerated().compactMap { idx, item in
+            guard let name = item["name"] as? String else { return nil }
+            let artist = (item["artist"] as? [String: Any])?["name"] as? String
+            let rank = Self.integer((item["@attr"] as? [String: Any])?["rank"]) ?? (idx + 1)
+            return LastFMRankedItem(rank: rank, name: name, artist: artist, playcount: Self.integer(item["playcount"]) ?? 0)
+        }
+    }
+
+    public func topTracks(username: String, period: LastFMPeriod = .overall, limit: Int = 15) async throws -> [LastFMRankedItem] {
+        let clamped = max(1, min(50, limit))
+        let value = try await request(method: "user.getTopTracks", parameters: ["user": username, "period": period.rawValue, "limit": String(clamped)])
+        return Self.list((value["toptracks"] as? [String: Any])?["track"]).enumerated().compactMap { idx, item in
+            guard let name = item["name"] as? String else { return nil }
+            let artist = (item["artist"] as? [String: Any])?["name"] as? String
+            let rank = Self.integer((item["@attr"] as? [String: Any])?["rank"]) ?? (idx + 1)
+            return LastFMRankedItem(rank: rank, name: name, artist: artist, playcount: Self.integer(item["playcount"]) ?? 0)
+        }
+    }
+
+    public func lovedTracks(username: String, limit: Int = 20) async throws -> [LastFMRecentTrack] {
+        let clamped = max(1, min(50, limit))
+        let value = try await request(method: "user.getLovedTracks", parameters: ["user": username, "limit": String(clamped)])
+        return Self.list((value["lovedtracks"] as? [String: Any])?["track"]).compactMap { item in
+            guard let title = item["name"] as? String else { return nil }
+            let artist = (item["artist"] as? [String: Any])?["name"] as? String ?? ""
+            let dateText = (item["date"] as? [String: Any])?["#text"] as? String
+            return LastFMRecentTrack(title: title, artist: artist, album: "", nowPlaying: false, dateText: dateText)
+        }
     }
 
     /// Last.fm returns a lone object instead of a one-element array.

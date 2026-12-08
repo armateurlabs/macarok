@@ -52,8 +52,9 @@ struct LibraryListHeader: View {
                     HStack(spacing: 3) {
                         Image(systemName: model.librarySortIsDescending ? "chevron.down" : "chevron.up").font(.system(size: 9, weight: .semibold))
                         Text(model.librarySortLabel)
-                    }.font(.system(size: 10)).foregroundStyle(.secondary).frame(minHeight: 18).contentShape(Rectangle())
-                }.buttonStyle(.borderless).help(model.librarySortHelp).accessibilityLabel(model.librarySortHelp)
+                    }.font(.system(size: 10)).foregroundStyle(.secondary).frame(minHeight: 18)
+                }.buttonStyle(HoverIconButtonStyle(cornerRadius: 4, horizontalPadding: 4, verticalPadding: 1))
+                    .help(model.librarySortHelp).accessibilityLabel(model.librarySortHelp)
                     .accessibilityIdentifier("librarySortDirection").disabled(!sortEnabled)
             }.padding(.horizontal, 14).frame(height: 26).frame(maxWidth: .infinity)
                 .background(Color(nsColor: .textBackgroundColor))
@@ -82,8 +83,10 @@ struct LibraryViewPicker: View {
                                     .shadow(color: .black.opacity(0.15), radius: 0.5, y: 0.5)
                             }
                         }
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                        .hoverHighlight(cornerRadius: 5)
+                }.buttonStyle(.plain)
+                    .help("Browse \(view.title)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }.padding(2).background(.quaternary.opacity(0.7), in: RoundedRectangle(cornerRadius: 7))
     }

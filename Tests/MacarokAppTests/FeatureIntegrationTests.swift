@@ -68,5 +68,105 @@ final class FeatureIntegrationTests: XCTestCase {
         XCTAssertEqual(Appearance.system.toggled(systemColorScheme: .dark), .light)
         XCTAssertEqual(Appearance.light.toggled(systemColorScheme: .dark), .dark)
         XCTAssertEqual(Appearance.dark.toggled(systemColorScheme: .light), .light)
+
+        // Collapsible panels & AI Assistant opt-in / clean deactivation
+        XCTAssertTrue(model.settings.showLibraryPanel)
+        XCTAssertTrue(model.settings.showPlaylistPanel)
+        XCTAssertTrue(model.settings.showAIChatListPanel)
+        // AI Assistant is enabled by default for new users, with Built-in Web Search & Onboarding
+        XCTAssertTrue(model.settings.ai.enabled)
+        XCTAssertTrue(model.settings.ai.webSearchEnabled)
+        XCTAssertEqual(model.settings.ai.webSearchProvider, .builtIn)
+        XCTAssertFalse(model.settings.hasCompletedOnboarding)
+        model.replayOnboarding()
+        XCTAssertTrue(model.showsOnboarding)
+        model.showsOnboarding = false
+
+        model.selectCenterPage(.ai)
+        XCTAssertEqual(model.centerPage, .ai)
+
+        // Native AI ToolKit execution (search_library, create_smart_playlist, update_audio_settings, askAI)
+        let searchOut = await MacarokAIToolKit.execute(toolName: "search_library", argumentsJSON: #"{"query":"Song 1"}"#, model: model)
+        XCTAssertTrue(searchOut.contains("Song 1"))
+        let spOut = await MacarokAIToolKit.execute(
+            toolName: "create_smart_playlist",
+            argumentsJSON: #"{"name":"AI Test Mix","rules":[{"field":"title","op":"contains","value":"Song"}],"loadNow":true,"playNow":false}"#,
+            model: model
+        )
+        XCTAssertTrue(spOut.contains("\"saved\":true"))
+        let audioOut = await MacarokAIToolKit.execute(
+            toolName: "update_audio_settings",
+            argumentsJSON: #"{"replayGainMode":"album","equalizerEnabled":true,"appearance":"dark"}"#,
+            model: model
+        )
+        XCTAssertTrue(audioOut.contains("\"ok\":true"))
+        XCTAssertEqual(model.settings.replayGainMode, .album)
+        XCTAssertTrue(model.settings.equalizer.isEnabled)
+        XCTAssertEqual(model.settings.appearance, .dark)
+
+        model.askAI(about: song1, prompt: "Analyze this")
+        XCTAssertEqual(model.aiAssistant.pendingAttachments.first?.title, "Song 1")
+
+        // Active Playlist full edit tools (replace, add, deduplicate, sort, remove, save_current)
+        let replaceOut = await MacarokAIToolKit.execute(
+            toolName: "edit_active_playlist",
+            argumentsJSON: #"{"action":"replace","trackIDs":["\#(song1.id)","\#(song2.id)","\#(song1.id)"],"playNow":true}"#,
+            model: model
+        )
+        XCTAssertTrue(replaceOut.contains("\"ok\":true"))
+        XCTAssertEqual(model.queue.count, 3)
+        XCTAssertEqual(model.centerPage, .ai, "Starting playback from AI chat must keep the user on the AI tab.")
+
+        let dedupOut = await MacarokAIToolKit.execute(
+            toolName: "edit_active_playlist",
+            argumentsJSON: #"{"action":"deduplicate"}"#,
+            model: model
+        )
+        XCTAssertTrue(dedupOut.contains("\"removedCount\":1"))
+        XCTAssertEqual(model.queue.count, 2)
+
+        let sortOut = await MacarokAIToolKit.execute(
+            toolName: "edit_active_playlist",
+            argumentsJSON: #"{"action":"sort","sortBy":"title","ascending":false}"#,
+            model: model
+        )
+        XCTAssertTrue(sortOut.contains("\"ok\":true"))
+        XCTAssertEqual(model.queue.first?.track.title, "Song 2")
+
+        let savePlOut = await MacarokAIToolKit.execute(
+            toolName: "manage_saved_playlists",
+            argumentsJSON: #"{"action":"save_current","name":"AI Curated"}"#,
+            model: model
+        )
+        XCTAssertTrue(savePlOut.contains("\"ok\":true"))
+        XCTAssertTrue(model.playlists.contains(where: { $0.name == "AI Curated" }))
+
+        // Markdown block parser (headings, lists, code, tables, blockquotes)
+        let md = """
+        ## Playlist Ready
+        - **Track 1** — *Miles Davis*
+        - Track 2
+
+        | Artist | Album |
+        | --- | --- |
+        | Miles Davis | Kind of Blue |
+
+        ```json
+        {"ok": true}
+        ```
+        """
+        let blocks = MarkdownBlockParser.parse(md)
+        XCTAssertEqual(blocks.count, 4)
+        XCTAssertEqual(blocks[0], .heading(level: 2, text: "Playlist Ready"))
+        if case .table(let headers, let rows) = blocks[2] {
+            XCTAssertEqual(headers, ["Artist", "Album"])
+            XCTAssertEqual(rows, [["Miles Davis", "Kind of Blue"]])
+        } else {
+            XCTFail("Expected table block")
+        }
+        XCTAssertEqual(blocks[3], .codeBlock(language: "json", code: #"{"ok": true}"#))
+
+        model.settings.ai.enabled = false
+        XCTAssertEqual(model.centerPage, .playing, "Disabling AI automatically leaves the AI tab.")
     }
 }

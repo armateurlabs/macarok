@@ -1,13 +1,15 @@
 import MacarokCore
+import MacarokMetadata
 import SwiftUI
 
 /// Online services, one row each like Sources: what they do, their state, and their own settings in a sheet.
 struct ServicesSettingsView: View {
     @Bindable var model: AppModel
     @State private var editing: Service?
+    @State private var hasAcoustIDKey = false
 
     enum Service: String, Identifiable {
-        case lastFM, listenBrainz, youtube
+        case lastFM, listenBrainz, youtube, acoustID
         var id: String { rawValue }
     }
 
@@ -30,6 +32,9 @@ struct ServicesSettingsView: View {
                         row(symbol: "play.rectangle", name: "YouTube", purpose: "Song videos in the YouTube tab",
                             status: links.hasAPIKey ? "Personal API key saved" : "No API key: MusicBrainz links and YouTube search",
                             configured: links.hasAPIKey) { editing = .youtube }
+                        row(symbol: "waveform.badge.magnifyingglass", name: "AcoustID", purpose: "Audio fingerprint identification for local & Navidrome tracks (manual and AI)",
+                            status: hasAcoustIDKey ? "Application client key saved in Keychain" : "Not set up (optional free client key)",
+                            configured: hasAcoustIDKey) { editing = .acoustID }
                     }
                     Section {
                         info(symbol: "book", name: "Wikipedia", purpose: "Artist and album pages, links in shared songs")
@@ -45,9 +50,15 @@ struct ServicesSettingsView: View {
                     await scrobbling.start()
                     await model.listenBrainz?.start()
                     _ = await links.loadAPIKey()
+                    hasAcoustIDKey = ((try? AcoustIDClientKeyStore.load()) ?? "").isEmpty == false
                 }
-                .sheet(item: $editing) { service in
-                    ServiceSheet(title: service == .lastFM ? "Last.fm" : service == .listenBrainz ? "ListenBrainz" : "YouTube", done: { editing = nil }) {
+                .sheet(item: $editing, onDismiss: {
+                    hasAcoustIDKey = ((try? AcoustIDClientKeyStore.load()) ?? "").isEmpty == false
+                }) { service in
+                    ServiceSheet(
+                        title: service == .lastFM ? "Last.fm" : service == .listenBrainz ? "ListenBrainz" : service == .acoustID ? "AcoustID" : "YouTube",
+                        done: { editing = nil }
+                    ) {
                         switch service {
                         case .lastFM: ScrobblingSettingsView(controller: scrobbling, sources: model.sources).frame(width: 560, height: 500)
                         case .listenBrainz:
@@ -55,6 +66,9 @@ struct ServicesSettingsView: View {
                                 ListenBrainzSettingsView(controller: lb, sources: model.sources).frame(width: 540, height: 460)
                             }
                         case .youtube: Form { YouTubeSettingsSection(links: links) }.formStyle(.grouped).frame(width: 520, height: 330)
+                        case .acoustID:
+                            AcoustIDSettingsView(onKeyChanged: { hasAcoustIDKey = $0 })
+                                .frame(width: 520, height: 300)
                         }
                     }
                 }
@@ -116,6 +130,75 @@ private struct ServiceSheet<Content: View>: View {
             content()
             Divider()
             HStack { Spacer(); Button("Done", action: done).keyboardShortcut(.defaultAction) }.padding(12)
+        }
+    }
+}
+
+private struct AcoustIDSettingsView: View {
+    let onKeyChanged: (Bool) -> Void
+    @State private var clientKey = ""
+    @State private var hasStoredKey = false
+    @State private var notice: String?
+
+    var body: some View {
+        Form {
+            Section("AcoustID Audio Fingerprinting") {
+                Text("Macarok computes audio fingerprints locally using Chromaprint (fpcalc) and sends only the fingerprint and duration to AcoustID. Your audio files and tags are never uploaded.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    SecureField(
+                        hasStoredKey ? "Client key saved in Keychain (enter to replace)" : "Enter AcoustID application client key",
+                        text: $clientKey
+                    )
+                    Button("Save") {
+                        do {
+                            try AcoustIDClientKeyStore.save(clientKey)
+                            let saved = !clientKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            hasStoredKey = saved
+                            clientKey = ""
+                            notice = saved ? "AcoustID client key saved to macOS Keychain." : "AcoustID client key removed."
+                            onKeyChanged(saved)
+                        } catch {
+                            notice = error.localizedDescription
+                        }
+                    }
+                    .disabled(clientKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    if hasStoredKey {
+                        Button("Remove", role: .destructive) {
+                            do {
+                                try AcoustIDClientKeyStore.delete()
+                                hasStoredKey = false
+                                notice = "AcoustID client key removed."
+                                onKeyChanged(false)
+                            } catch {
+                                notice = error.localizedDescription
+                            }
+                        }
+                    }
+                }
+
+                if let notice {
+                    Text(notice)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack {
+                    Text("Requires an AcoustID application client key (free).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Link("Get a Client Key…", destination: URL(string: "https://acoustid.org/new-application")!)
+                        .font(.caption)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            hasStoredKey = ((try? AcoustIDClientKeyStore.load()) ?? "").isEmpty == false
         }
     }
 }

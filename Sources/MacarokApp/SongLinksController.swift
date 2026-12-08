@@ -20,6 +20,16 @@ final class SongLinksController {
     private(set) var state: VideoState = .idle
     private(set) var alternatives: [YouTubeVideo] = []
     private(set) var isLoadingAlternatives = false
+    private(set) var savedVideoID: String?
+    private(set) var backStack: [VideoState] = []
+    private(set) var forwardStack: [VideoState] = []
+
+    var canNavigateBack: Bool { !backStack.isEmpty }
+    var canNavigateForward: Bool { !forwardStack.isEmpty }
+    var isCurrentVideoSaved: Bool {
+        guard let id = currentVideo?.id else { return false }
+        return savedVideoID == id
+    }
 
     var apiKeyInput = ""
     private(set) var hasAPIKey = false
@@ -41,18 +51,18 @@ final class SongLinksController {
     // MARK: YouTube tab
 
     func show(_ track: TrackRecord?, kind: SourceKind?, force: Bool = false) {
-        guard let track else { cancel(); state = .unavailable("Play or select a song to find its video."); key = nil; return }
+        guard let track else { cancel(); state = .unavailable("Play or select a song to find its video."); key = nil; savedVideoID = nil; return }
         if kind == .radio || kind?.isPodcast == true {
-            cancel(); key = nil
+            cancel(); key = nil; savedVideoID = nil
             state = .unavailable(kind == .radio ? "Radio stations have no song video." : "Podcast episodes have no song video.")
             return
         }
         guard let key = SongKey(track: track) else {
-            cancel(); self.key = nil; state = .unavailable("This track needs an artist and a title to find its video."); return
+            cancel(); self.key = nil; savedVideoID = nil; state = .unavailable("This track needs an artist and a title to find its video."); return
         }
         guard force || key != self.key || state == .idle else { return }
         cancel()
-        self.key = key; alternatives = []; state = .loading
+        self.key = key; alternatives = []; savedVideoID = nil; backStack = []; forwardStack = []; state = .loading
         lookup = Task { [weak self] in
             guard let self else { return }
             let apiKey = await self.loadAPIKey()
@@ -60,6 +70,7 @@ final class SongLinksController {
                 let result = try await resolver.video(for: key, apiKey: apiKey)
                 guard !Task.isCancelled, self.key == key else { return }
                 alternatives = result.alternatives
+                savedVideoID = result.video?.id
                 state = result.video.map(VideoState.found) ?? .searching(query: Self.query(key), notice: nil)
             } catch {
                 guard !Task.isCancelled, self.key == key else { return }
@@ -69,38 +80,118 @@ final class SongLinksController {
         }
     }
 
-    func hide() { cancel(); key = nil; state = .idle; alternatives = [] }
+    func hide() { cancel(); key = nil; state = .idle; alternatives = []; savedVideoID = nil; backStack = []; forwardStack = [] }
 
     private func cancel() { lookup?.cancel(); lookup = nil }
+
+    private func pushHistory(_ previous: VideoState) {
+        switch previous {
+        case .found, .searching:
+            if backStack.last != previous {
+                backStack.append(previous)
+            }
+            forwardStack.removeAll()
+        default:
+            break
+        }
+    }
+
+    func goBack() {
+        guard let previous = backStack.popLast() else { return }
+        cancel()
+        switch state {
+        case .found, .searching:
+            forwardStack.append(state)
+        default:
+            break
+        }
+        state = previous
+    }
+
+    func goForward() {
+        guard let next = forwardStack.popLast() else { return }
+        cancel()
+        switch state {
+        case .found, .searching:
+            backStack.append(state)
+        default:
+            break
+        }
+        state = next
+    }
 
     static func query(_ key: SongKey) -> String { "\(key.artist) \(key.title)" }
 
     var currentVideo: YouTubeVideo? { if case .found(let video) = state { video } else { nil } }
 
+    /// Opens a video clicked on YouTube's search page without saving it for the song.
+    func preview(videoID: String) {
+        guard let key else { return }
+        let previous = state
+        pushHistory(previous)
+        cancel()
+        state = .loading
+        lookup = Task { [weak self] in
+            guard let self else { return }
+            let video = await resolver.preview(videoID: videoID)
+            guard !Task.isCancelled, self.key == key else { return }
+            alternatives.removeAll { $0.id == videoID }
+            state = .found(video)
+        }
+    }
+
     /// A video picked on YouTube's search page becomes this song's video.
     func choose(videoID: String) {
         guard let key else { return }
+        let previous = state
+        pushHistory(previous)
+        cancel()
         state = .loading
-        Task {
+        lookup = Task { [weak self] in
+            guard let self else { return }
             let video = (try? await resolver.choose(videoID: videoID, for: key)) ?? YouTubeVideo(id: videoID, title: "", channel: "", origin: .chosen)
-            guard self.key == key else { return }
+            guard !Task.isCancelled, self.key == key else { return }
             alternatives.removeAll { $0.id == videoID }
+            savedVideoID = video.id
             state = .found(video)
         }
     }
 
     func choose(_ video: YouTubeVideo) {
         guard let key else { return }
+        pushHistory(state)
+        cancel()
         var chosen = video; chosen.origin = .chosen
         if let current = currentVideo, !alternatives.contains(where: { $0.id == current.id }) { alternatives.insert(current, at: 0) }
         alternatives.removeAll { $0.id == video.id }
+        savedVideoID = chosen.id
         state = .found(chosen)
         Task { try? await resolver.choose(chosen, for: key) }
     }
 
+    /// Explicitly pins or unpins the currently displayed video for this song.
+    func toggleSaveCurrentVideo() {
+        guard let key, let video = currentVideo else { return }
+        if savedVideoID == video.id {
+            savedVideoID = nil
+            Task { try? await resolver.forgetVideo(for: key) }
+        } else {
+            var pinned = video
+            pinned.origin = .chosen
+            savedVideoID = pinned.id
+            state = .found(pinned)
+            Task { try? await resolver.choose(pinned, for: key) }
+        }
+    }
+
     func searchYouTube() {
         guard let key else { return }
-        cancel(); state = .searching(query: Self.query(key), notice: nil)
+        cancel()
+        let next = VideoState.searching(query: Self.query(key), notice: nil)
+        if state != next {
+            pushHistory(state)
+            state = next
+        }
     }
 
     func loadAlternatives() {
@@ -118,9 +209,12 @@ final class SongLinksController {
     func videoRefusedEmbedding() {
         guard let key, var video = currentVideo, video.isEmbeddable else { return }
         let original = video
+        let shouldPersist = savedVideoID == original.id
         video.isEmbeddable = false
         state = .found(video)
-        Task { try? await resolver.markNotEmbeddable(original, for: key) }
+        if shouldPersist {
+            Task { try? await resolver.markNotEmbeddable(original, for: key) }
+        }
     }
 
     // MARK: API key

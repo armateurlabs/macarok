@@ -142,6 +142,31 @@ struct MacarokCommands: Commands {
             Button("Edit Song Metadata…") { model.beginMetadataEditing(model.selectedTrack) }.keyboardShortcut("i").disabled(model.selectedTrack == nil || model.isRadioTrack(model.selectedTrack) || model.isPodcastTrack(model.selectedTrack))
             Button("Edit Album Metadata…") { model.beginAlbumMetadataEditing(model.selectedTrack) }.disabled(model.selectedTrack == nil || model.isRadioTrack(model.selectedTrack) || model.isPodcastTrack(model.selectedTrack))
             Button("Choose Artwork…") { model.beginArtworkEditing(model.selectedTrack) }.keyboardShortcut("i", modifiers: [.command, .shift]).disabled(model.selectedTrack == nil)
+            if model.settings.ai.enabled {
+                Divider()
+                Button("Ask AI about Track…") { if let track = model.selectedTrack { model.askAI(about: track) } }.disabled(model.selectedTrack == nil)
+            }
+        }
+        CommandMenu("View") {
+            Button(model.settings.showLibraryPanel ? "Hide Library" : "Show Library") {
+                model.settings.showLibraryPanel.toggle()
+            }
+            .keyboardShortcut("1", modifiers: [.command, .option])
+            if model.settings.ai.enabled {
+                Button(model.settings.showAIChatListPanel ? "Hide AI Conversations" : "Show AI Conversations") {
+                    model.settings.showAIChatListPanel.toggle()
+                }
+                .keyboardShortcut("2", modifiers: [.command, .option])
+            }
+            Button(model.settings.showPlaylistPanel ? "Hide Active Playlist" : "Show Active Playlist") {
+                model.settings.showPlaylistPanel.toggle()
+            }
+            .keyboardShortcut("3", modifiers: [.command, .option])
+            if model.settings.ai.enabled {
+                Divider()
+                Button("AI Assistant") { model.showAIAssistant() }
+                    .keyboardShortcut(model.menuShortcut("showAIAssistant"))
+            }
         }
         CommandGroup(replacing: .help) {
             Button("Playback Diagnostics…") { model.playbackDiagnostics.showWindow(appearance: model.settings.appearance.colorScheme) }
@@ -166,6 +191,7 @@ extension AppModel {
         case "addToPlaylist": return .init(.return, modifiers: .command)
         case "search": return .init(.f, modifiers: .command)
         case "showCurrentTrack": return .init(.l, modifiers: .command)
+        case "showAIAssistant": return .init(.a, modifiers: [.command, .shift])
         default: return nil
         }
     }
@@ -183,6 +209,7 @@ extension AppModel {
         case "addToPlaylist": if let track = selectedTrack { add([track]) }
         case "search": NotificationCenter.default.post(name: .macarokFocusSearch, object: nil)
         case "showCurrentTrack": showCurrentTrack()
+        case "showAIAssistant": showAIAssistant()
         default: break
         }
     }

@@ -26,6 +26,17 @@ final class NativeRenderingTests: XCTestCase {
                 var rowCenters: [CGFloat]?
                 for page in CenterPage.allCases {
                     model.centerPage = page
+                    if page == .ai {
+                        for _ in 0..<6 { hosting.layoutSubtreeIfNeeded(); await Task.yield(); try await Task.sleep(for: .milliseconds(5)) }
+                        let controls = segmentedControls(in: hosting)
+                        XCTAssertEqual(controls.count, 1, "AI Assistant keeps only the primary header selector.")
+                        if let primaryFrame = controls.first.map({ $0.convert($0.bounds, to: hosting) }) {
+                            XCTAssertEqual(primaryFrame.midX, width / 2, accuracy: 1, "Primary selector must remain centered in AI view.")
+                            if let rowCenters { XCTAssertEqual(primaryFrame.midY, rowCenters[0], accuracy: 1) }
+                        }
+                        XCTAssertFalse(window.isVisible)
+                        continue
+                    }
                     let count = page == .home ? HomeFilter.allCases.count : ContextMode.allCases.count
                     for index in 0..<count {
                         if page == .home { model.homeFilter = HomeFilter.allCases[index] }

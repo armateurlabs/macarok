@@ -11,6 +11,7 @@ struct MetadataEditor: View {
     @State private var identificationPreparationTask: Task<Void, Never>?
     @State private var identificationRequestID: UUID?
     @State private var identificationAudioURL: URL?
+    @State private var identificationAudioIsTemporary = false
     private let suppliedSession: MetadataEditingSession?
     private let onFinish: (() -> Void)?
 
@@ -210,10 +211,16 @@ struct MetadataEditor: View {
         }
     }
 
+    private var canIdentifyAudio: Bool {
+        guard !track.isCUETrack else { return false }
+        let kind = model.sourcesByID[track.sourceID]?.kind
+        return kind == .local || (kind == .openSubsonic && track.remoteID != nil)
+    }
+
     @ViewBuilder private var lookupActions: some View {
         Button("Find Metadata", systemImage: "magnifyingglass") { Task { await findMatches() } }
         Button("Identify Recording", systemImage: "waveform", action: prepareIdentification)
-            .disabled(!isLocal || isBusy || isPreparingIdentification)
+            .disabled(!canIdentifyAudio || isBusy || isPreparingIdentification)
         Button("Clean Up Tags", systemImage: "wand.and.stars") { prepareCleanup() }
     }
 
@@ -230,10 +237,16 @@ struct MetadataEditor: View {
                 }
             }
             do {
-                let url = try await model.prepareIdentificationFile(for: track)
+                let prepared = try await model.prepareIdentificationAudio(for: track)
                 try Task.checkCancellation()
-                guard identificationCanPresent(requestID: requestID, sessionID: sessionID) else { return }
-                identificationAudioURL = url
+                guard identificationCanPresent(requestID: requestID, sessionID: sessionID) else {
+                    if prepared.isTemporary {
+                        try? FileManager.default.removeItem(at: prepared.url.deletingLastPathComponent())
+                    }
+                    return
+                }
+                identificationAudioURL = prepared.url
+                identificationAudioIsTemporary = prepared.isTemporary
                 identifyRecording = true
             } catch is CancellationError { }
             catch {
@@ -253,7 +266,11 @@ struct MetadataEditor: View {
         identificationRequestID = nil
         identificationPreparationTask?.cancel()
         identificationPreparationTask = nil
+        if identificationAudioIsTemporary, let url = identificationAudioURL {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        }
         identificationAudioURL = nil
+        identificationAudioIsTemporary = false
         identifyRecording = false
     }
 

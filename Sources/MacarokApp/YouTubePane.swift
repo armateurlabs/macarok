@@ -1,6 +1,7 @@
 import AppKit
 import MacarokAudio
 import MacarokCore
+import Observation
 import SwiftUI
 import WebKit
 
@@ -68,10 +69,29 @@ enum YouTubeWeb {
     }
 }
 
+@MainActor @Observable
+final class YouTubeBrowserState {
+    var currentURL: URL?
+    var webCanGoBack = false
+    var webCanGoForward = false
+    var isLoading = false
+    var reloadToken = 0
+    @ObservationIgnored weak var activeWebView: WKWebView?
+
+    func resetWebState() {
+        currentURL = nil
+        webCanGoBack = false
+        webCanGoForward = false
+        isLoading = false
+        activeWebView = nil
+    }
+}
+
 struct YouTubePane: View {
     @Bindable var model: AppModel
     @Bindable var links: SongLinksController
     @ObservedObject var player: VLCPlaybackEngine
+    @State private var browser = YouTubeBrowserState()
     @State private var copiedVideoID: String?
     @State private var copyFeedbackTask: Task<Void, Never>?
 
@@ -90,9 +110,16 @@ struct YouTubePane: View {
         }
         .background(Color(nsColor: .textBackgroundColor))
         .onAppear { follow() }
-        .onChange(of: targetKey) { _, _ in follow() }
-        .onChange(of: links.apiKeyRevision) { _, _ in follow(force: true) }
-        .onDisappear { copyFeedbackTask?.cancel(); links.hide() }
+        .onChange(of: targetKey) { _, _ in browser.resetWebState(); follow() }
+        .onChange(of: links.state) { _, newState in
+            if case .searching = newState {
+                browser.isLoading = false
+            } else {
+                browser.resetWebState()
+            }
+        }
+        .onChange(of: links.apiKeyRevision) { _, _ in browser.resetWebState(); follow(force: true) }
+        .onDisappear { copyFeedbackTask?.cancel(); browser.resetWebState(); links.hide() }
         .accessibilityIdentifier("youtubePane")
     }
 
@@ -110,10 +137,34 @@ struct YouTubePane: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     header
-                    videoArea(video)
+                    VStack(spacing: 0) {
+                        navigationBar(
+                            urlText: video.watchURL.absoluteString,
+                            canGoBack: links.canNavigateBack,
+                            canGoForward: links.canNavigateForward,
+                            isLoading: browser.isLoading,
+                            onBack: { links.goBack() },
+                            onForward: { links.goForward() },
+                            onReload: {
+                                if video.isEmbeddable {
+                                    browser.reloadToken += 1
+                                } else {
+                                    follow(force: true)
+                                }
+                            },
+                            onSearch: { links.searchYouTube() }
+                        )
+                        Divider()
+                        videoArea(video)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+                    )
                     VStack(alignment: .leading, spacing: 3) {
                         if !video.title.isEmpty { Text(video.title).font(.system(size: 13, weight: .semibold)).textSelection(.enabled) }
-                        Text([video.channel, Self.originTitle(video.origin)].filter { !$0.isEmpty }.joined(separator: " · "))
+                        Text([video.channel, links.isCurrentVideoSaved ? Self.originTitle(video.origin) : "preview (not saved)"].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     actions(video)
@@ -123,19 +174,150 @@ struct YouTubePane: View {
                 }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             }
         case .searching(let query, let notice):
-            VStack(spacing: 0) {
-                header.padding(.horizontal, 18).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
-                Divider()
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    Text(notice ?? "No video is linked to this song. Choose one from YouTube search.")
-                        .font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }.padding(.horizontal, 12).padding(.vertical, 8).background(.bar)
-                Divider()
-                YouTubeSearchView(query: query) { links.choose(videoID: $0) }
+            let cardShape = UnevenRoundedRectangle(
+                topLeadingRadius: 8,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: 0,
+                topTrailingRadius: 8
+            )
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                VStack(spacing: 0) {
+                    navigationBar(
+                        urlText: (browser.currentURL ?? YouTubeWeb.searchURL(query)).absoluteString,
+                        canGoBack: browser.webCanGoBack || links.canNavigateBack,
+                        canGoForward: browser.webCanGoForward || links.canNavigateForward,
+                        isLoading: browser.isLoading,
+                        onBack: {
+                            if browser.webCanGoBack {
+                                browser.activeWebView?.goBack()
+                            } else if links.canNavigateBack {
+                                links.goBack()
+                            }
+                        },
+                        onForward: {
+                            if browser.webCanGoForward {
+                                browser.activeWebView?.goForward()
+                            } else if links.canNavigateForward {
+                                links.goForward()
+                            }
+                        },
+                        onReload: {
+                            if browser.isLoading {
+                                browser.activeWebView?.stopLoading()
+                            } else {
+                                browser.activeWebView?.reload()
+                            }
+                        }
+                    )
+                    Divider()
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        Text(notice ?? "No video is linked to this song. Choose one from YouTube search.")
+                            .font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }.padding(.horizontal, 12).padding(.vertical, 6).background(.bar)
+                    Divider()
+                    YouTubeSearchView(query: query, browser: browser) { links.preview(videoID: $0) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .clipShape(cardShape)
+                .overlay(
+                    cardShape
+                        .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+                        .padding(.bottom, -1)
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .padding(.top, 18)
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .clipped()
         }
+    }
+
+    private func navigationBar(
+        urlText: String,
+        canGoBack: Bool,
+        canGoForward: Bool,
+        isLoading: Bool,
+        onBack: @escaping () -> Void,
+        onForward: @escaping () -> Void,
+        onReload: @escaping () -> Void,
+        onSearch: (() -> Void)? = nil
+    ) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 2) {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .frame(width: 22, height: 20)
+                }
+                .buttonStyle(HoverIconButtonStyle(cornerRadius: 5, horizontalPadding: 2, verticalPadding: 2))
+                .disabled(!canGoBack)
+                .help("Back")
+                .accessibilityIdentifier("youtubeBackButton")
+
+                Button(action: onForward) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .frame(width: 22, height: 20)
+                }
+                .buttonStyle(HoverIconButtonStyle(cornerRadius: 5, horizontalPadding: 2, verticalPadding: 2))
+                .disabled(!canGoForward)
+                .help("Forward")
+                .accessibilityIdentifier("youtubeForwardButton")
+
+                Button(action: onReload) {
+                    Image(systemName: isLoading ? "xmark" : "arrow.clockwise")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 22, height: 20)
+                }
+                .buttonStyle(HoverIconButtonStyle(cornerRadius: 5, horizontalPadding: 2, verticalPadding: 2))
+                .help(isLoading ? "Stop Loading" : "Reload")
+                .accessibilityIdentifier("youtubeReloadButton")
+
+                if let onSearch {
+                    Button(action: onSearch) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11, weight: .medium))
+                            .frame(width: 22, height: 20)
+                    }
+                    .buttonStyle(HoverIconButtonStyle(cornerRadius: 5, horizontalPadding: 2, verticalPadding: 2))
+                    .help("Search on YouTube")
+                    .accessibilityIdentifier("youtubeSearchButton")
+                }
+            }
+
+            HStack(spacing: 5) {
+                Image(systemName: urlText.hasPrefix("https://") ? "lock.fill" : "globe")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                Text(urlText)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.7)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+            )
+            .accessibilityIdentifier("youtubeAddressBar")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(.bar)
     }
 
     private var header: some View {
@@ -149,7 +331,12 @@ struct YouTubePane: View {
     @ViewBuilder private func videoArea(_ video: YouTubeVideo) -> some View {
         Group {
             if video.isEmbeddable {
-                YouTubePlayerView(videoID: video.id, musicIsPlaying: player.state == .playing) { event in
+                YouTubePlayerView(
+                    videoID: video.id,
+                    reloadToken: browser.reloadToken,
+                    musicIsPlaying: player.state == .playing,
+                    browser: browser
+                ) { event in
                     switch event {
                     case .playing:
                         if [.playing, .opening, .buffering].contains(player.state) { model.pausePlayback() }
@@ -175,12 +362,12 @@ struct YouTubePane: View {
             }
         }
         .aspectRatio(16 / 9, contentMode: .fit).frame(maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     private func actions(_ video: YouTubeVideo) -> some View {
         HStack(spacing: 8) {
             Button { NSWorkspace.shared.open(video.watchURL) } label: { Label("Open in YouTube", systemImage: "arrow.up.forward.app") }
+                .help("Open this video in your web browser")
             ShareButton(help: "Share this video", share: { SharePresenter.show(ShareText.video(video), from: $0) }) {
                 Label("Share…", systemImage: "square.and.arrow.up")
             }
@@ -190,6 +377,15 @@ struct YouTubePane: View {
             }
             .help("Copy YouTube URL to clipboard")
             .accessibilityIdentifier("youtubeCopyLinkButton")
+            Button { links.toggleSaveCurrentVideo() } label: {
+                Label(links.isCurrentVideoSaved ? "Saved" : "Save for Song",
+                      systemImage: links.isCurrentVideoSaved ? "pin.fill" : "pin")
+            }
+            .tint(links.isCurrentVideoSaved ? .accentColor : nil)
+            .help(links.isCurrentVideoSaved
+                  ? "Unlink this video from the song (next time opens YouTube search)"
+                  : "Pin this video to this song")
+            .accessibilityIdentifier("youtubePinVideoButton")
             Menu("Other Videos") {
                 ForEach(links.alternatives) { candidate in
                     Button(candidate.channel.isEmpty ? candidate.title : "\(candidate.title) — \(candidate.channel)") { links.choose(candidate) }
@@ -228,7 +424,7 @@ struct YouTubePane: View {
     private var browserURL: URL? {
         switch links.state {
         case .found(let video): video.watchURL
-        case .searching(let query, _): YouTubeWeb.searchURL(query)
+        case .searching(let query, _): browser.currentURL ?? YouTubeWeb.searchURL(query)
         default: nil
         }
     }
@@ -246,7 +442,9 @@ struct YouTubePane: View {
 /// Fullscreen is WebKit's own: its fullscreen button moves the web view into WebKit's fullscreen window.
 private struct YouTubePlayerView: NSViewRepresentable {
     let videoID: String
+    let reloadToken: Int
     let musicIsPlaying: Bool
+    let browser: YouTubeBrowserState
     let onEvent: (YouTubeWeb.PlayerEvent) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -256,6 +454,9 @@ private struct YouTubePlayerView: NSViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         view.setValue(false, forKey: "drawsBackground")
+        context.coordinator.loadingObservation = view.observe(\.isLoading, options: [.new]) { [weak browser] view, _ in
+            MainActor.assumeIsolated { browser?.isLoading = view.isLoading }
+        }
         return WebViewContainer(webView: view)
     }
 
@@ -263,8 +464,10 @@ private struct YouTubePlayerView: NSViewRepresentable {
         let view = container.webView
         let coordinator = context.coordinator
         coordinator.onEvent = onEvent
-        if coordinator.videoID != videoID {
-            coordinator.videoID = videoID; coordinator.isPlaying = false
+        if coordinator.videoID != videoID || coordinator.reloadToken != reloadToken {
+            coordinator.videoID = videoID
+            coordinator.reloadToken = reloadToken
+            coordinator.isPlaying = false
             view.loadHTMLString(YouTubeWeb.playerHTML(videoID: videoID), baseURL: YouTubeWeb.origin)
         }
         if musicIsPlaying && !coordinator.musicWasPlaying && coordinator.isPlaying {
@@ -274,6 +477,7 @@ private struct YouTubePlayerView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ container: WebViewContainer, coordinator: Coordinator) {
+        coordinator.loadingObservation = nil
         let view = container.webView
         view.evaluateJavaScript("macarokPause()")
         view.stopLoading(); view.navigationDelegate = nil; view.uiDelegate = nil
@@ -282,9 +486,11 @@ private struct YouTubePlayerView: NSViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         var videoID: String?
+        var reloadToken = -1
         var isPlaying = false
         var musicWasPlaying = false
         var onEvent: ((YouTubeWeb.PlayerEvent) -> Void)?
+        var loadingObservation: NSKeyValueObservation?
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let event = YouTubeWeb.playerEvent(message.body) else { return }
@@ -311,6 +517,7 @@ private struct YouTubePlayerView: NSViewRepresentable {
 /// YouTube's search page. Opening a video there links it to the song instead of playing it on the page.
 private struct YouTubeSearchView: NSViewRepresentable {
     let query: String
+    let browser: YouTubeBrowserState
     let onChoose: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -320,10 +527,28 @@ private struct YouTubeSearchView: NSViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         view.allowsBackForwardNavigationGestures = true
-        // YouTube changes pages without navigations; the address is the reliable signal.
-        context.coordinator.observation = view.observe(\.url, options: [.new]) { [weak coordinator = context.coordinator] view, _ in
-            MainActor.assumeIsolated { coordinator?.inspect(view.url, in: view) }
-        }
+        browser.webCanGoBack = false
+        browser.webCanGoForward = false
+        browser.isLoading = false
+        browser.activeWebView = view
+        // YouTube changes pages without navigations; KVO keeps address and back/forward state in sync.
+        context.coordinator.observations = [
+            view.observe(\.url, options: [.new]) { [weak coordinator = context.coordinator, weak browser] view, _ in
+                MainActor.assumeIsolated {
+                    browser?.currentURL = view.url
+                    coordinator?.inspect(view.url, in: view)
+                }
+            },
+            view.observe(\.canGoBack, options: [.new]) { [weak browser] view, _ in
+                MainActor.assumeIsolated { browser?.webCanGoBack = view.canGoBack }
+            },
+            view.observe(\.canGoForward, options: [.new]) { [weak browser] view, _ in
+                MainActor.assumeIsolated { browser?.webCanGoForward = view.canGoForward }
+            },
+            view.observe(\.isLoading, options: [.new]) { [weak browser] view, _ in
+                MainActor.assumeIsolated { browser?.isLoading = view.isLoading }
+            }
+        ]
         return WebViewContainer(webView: view)
     }
 
@@ -331,13 +556,16 @@ private struct YouTubeSearchView: NSViewRepresentable {
         let view = container.webView
         let coordinator = context.coordinator
         coordinator.onChoose = onChoose
+        browser.activeWebView = view
         guard coordinator.query != query else { return }
         coordinator.query = query; coordinator.chosen = false
-        view.load(URLRequest(url: YouTubeWeb.searchURL(query)))
+        let initialURL = YouTubeWeb.searchURL(query)
+        browser.currentURL = initialURL
+        view.load(URLRequest(url: initialURL))
     }
 
     static func dismantleNSView(_ container: WebViewContainer, coordinator: Coordinator) {
-        coordinator.observation = nil
+        coordinator.observations = []
         let view = container.webView
         view.evaluateJavaScript("document.querySelectorAll('video').forEach(function(v){v.pause()})")
         view.stopLoading(); view.navigationDelegate = nil; view.uiDelegate = nil
@@ -347,7 +575,7 @@ private struct YouTubeSearchView: NSViewRepresentable {
         var query: String?
         var chosen = false
         var onChoose: ((String) -> Void)?
-        var observation: NSKeyValueObservation?
+        var observations: [NSKeyValueObservation] = []
 
         func inspect(_ url: URL?, in view: WKWebView) {
             guard !chosen, let url, let id = YouTubeVideo.videoID(from: url) else { return }

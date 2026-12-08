@@ -9,6 +9,7 @@ struct AboutSettingsView: View {
 
     var bundle: Bundle = .main
     var updates: AppUpdater?
+    var onReplayOnboarding: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,6 +35,9 @@ struct AboutSettingsView: View {
 
             HStack(spacing: 8) {
                 Button("Check for Updates…") { updates?.checkForUpdates() }.disabled(updates?.canCheckForUpdates != true)
+                if let onReplayOnboarding {
+                    Button("Replay Onboarding…", action: onReplayOnboarding)
+                }
                 Button("Licenses", action: openLicenses).disabled(licensesURL == nil)
                     .help(licensesURL == nil ? "License notices are included in the application bundle." : "Open the licenses of Macarok and its dependencies")
                 Button("GitHub") { NSWorkspace.shared.open(Self.repositoryURL) }

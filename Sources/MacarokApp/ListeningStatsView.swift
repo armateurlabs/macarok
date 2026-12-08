@@ -21,6 +21,19 @@ struct ListeningStatsView: View {
                 .frame(maxWidth: .infinity, minHeight: 200)
             } else {
                 // Summary KPI cards
+                if model.settings.ai.enabled {
+                    HStack {
+                        Spacer()
+                        Button {
+                            model.askAIForListeningInsights()
+                        } label: {
+                            Label("Ask AI for Insights…", systemImage: "sparkles")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 12)], spacing: 12) {
                     statCard(title: "Total Plays", value: stats.totalPlays.formatted(), symbol: "play.circle")
                     statCard(title: "Listening Time", value: formatTotalDuration(stats.totalDuration), symbol: "clock")

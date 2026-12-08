@@ -430,6 +430,12 @@ public actor SongLinkResolver {
         try await client.searchYouTube(for: key, apiKey: apiKey).filter { $0.id != id }
     }
 
+    /// Fetches a video's display details without saving it to the song's stored links.
+    public func preview(videoID: String) async -> YouTubeVideo {
+        let details = try? await client.videoDetails(id: videoID, origin: .chosen)
+        return details ?? YouTubeVideo(id: videoID, title: "", channel: "", origin: .chosen)
+    }
+
     /// The listener's pick wins over every automatic match for this song.
     public func choose(videoID: String, for key: SongKey) async throws -> YouTubeVideo {
         let details = try? await client.videoDetails(id: videoID, origin: .chosen)

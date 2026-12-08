@@ -6,7 +6,8 @@ struct ContextPane: View {
     var body: some View {
         VStack(spacing: 0) {
             CenterPanelHeader(model: model)
-            if model.centerPage == .home { homeContent }
+            if model.centerPage == .ai && model.settings.ai.enabled { AIAssistantView(model: model) }
+            else if model.centerPage == .home { homeContent }
             else { playingContent }
         }
     }
@@ -81,7 +82,7 @@ struct ContextPane: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         switch model.contextPage {
-                        case .home, .track:
+                        case .home, .track, .ai:
                             if let track = model.playingContextTrack { TrackContextView(model: model, track: track) }
                             else { ContentUnavailableView("Choose a Track", systemImage: "music.note", description: Text("Play or select a track to see its context.")) }
                         case .album:
@@ -231,7 +232,13 @@ struct HomeView: View {
                             playCount(artist.playCount)
                         }.frame(width: 140, alignment: .topLeading).contentShape(Rectangle())
                             .onLibraryClick(inspect: { model.inspectArtist(artist.name) }, add: { model.doubleClickSelection(model.albumsForArtist(artist.name).flatMap(\.tracks)) })
-                            .contextMenu { LibraryPlaybackActions(model: model, addTitle: "Add Artist to Playlist") { model.albumsForArtist(artist.name).flatMap(\.tracks) } }
+                            .contextMenu {
+                                LibraryPlaybackActions(model: model, addTitle: "Add Artist to Playlist") { model.albumsForArtist(artist.name).flatMap(\.tracks) }
+                                if model.settings.ai.enabled {
+                                    Divider()
+                                    Button("Ask AI about Artist…") { model.askAI(aboutArtist: artist.name) }
+                                }
+                            }
                     }
                 }
             }.scrollIndicators(.hidden)

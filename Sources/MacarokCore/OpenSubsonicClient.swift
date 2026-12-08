@@ -108,6 +108,31 @@ public struct RemoteFolder: Identifiable, Sendable, Equatable {
     public var name: String
 }
 
+public struct RemoteGenre: Identifiable, Sendable, Equatable {
+    public var id: String { name }
+    public var name: String
+    public var songCount: Int
+    public var albumCount: Int
+
+    public init(name: String, songCount: Int, albumCount: Int) {
+        self.name = name
+        self.songCount = songCount
+        self.albumCount = albumCount
+    }
+}
+
+public struct RemoteSearchResults: Sendable, Equatable {
+    public var songs: [RemoteTrack]
+    public var albums: [RemoteAlbum]
+    public var artists: [RemoteArtist]
+
+    public init(songs: [RemoteTrack], albums: [RemoteAlbum], artists: [RemoteArtist]) {
+        self.songs = songs
+        self.albums = albums
+        self.artists = artists
+    }
+}
+
 public struct RemotePlaylist: Identifiable, Sendable, Equatable {
     public var id: String
     public var name: String
@@ -288,6 +313,42 @@ public struct OpenSubsonicClient: Sendable {
         let response = try await request("search3", parameters: ["query": query, "songCount": String(max(1, min(count, 500))), "albumCount": "0", "artistCount": "0"])
         let result = response["searchResult3"] as? [String: Any] ?? [:]
         return (result["song"] as? [[String: Any]] ?? []).compactMap { parseTrack($0) }
+    }
+
+    public func searchDetailed(_ query: String, songCount: Int = 25, albumCount: Int = 15, artistCount: Int = 15) async throws -> RemoteSearchResults {
+        let response = try await request("search3", parameters: [
+            "query": query,
+            "songCount": String(max(0, min(songCount, 200))),
+            "albumCount": String(max(0, min(albumCount, 100))),
+            "artistCount": String(max(0, min(artistCount, 100)))
+        ])
+        let result = response["searchResult3"] as? [String: Any] ?? [:]
+        let songs = (result["song"] as? [[String: Any]] ?? []).compactMap { parseTrack($0) }
+        let albums = (result["album"] as? [[String: Any]] ?? []).compactMap(parseAlbum)
+        let artists = (result["artist"] as? [[String: Any]] ?? []).compactMap { value -> RemoteArtist? in
+            guard let id = string(value["id"]), let name = string(value["name"]) else { return nil }
+            return RemoteArtist(id: id, name: name, albumCount: integer(value["albumCount"]) ?? 0)
+        }
+        return RemoteSearchResults(songs: songs, albums: albums, artists: artists)
+    }
+
+    public func genres() async throws -> [RemoteGenre] {
+        let response = try await request("getGenres")
+        let container = response["genres"] as? [String: Any] ?? [:]
+        return (container["genre"] as? [[String: Any]] ?? []).compactMap { value in
+            guard let name = string(value["value"]) else { return nil }
+            return RemoteGenre(
+                name: name,
+                songCount: integer(value["songCount"]) ?? 0,
+                albumCount: integer(value["albumCount"]) ?? 0
+            )
+        }
+    }
+
+    public func starredTracks() async throws -> [RemoteTrack] {
+        let response = try await request("getStarred2")
+        let starred = response["starred2"] as? [String: Any] ?? [:]
+        return (starred["song"] as? [[String: Any]] ?? []).compactMap { parseTrack($0) }
     }
 
     public func folders() async throws -> [RemoteFolder] {

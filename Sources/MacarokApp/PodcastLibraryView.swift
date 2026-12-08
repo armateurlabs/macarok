@@ -362,6 +362,10 @@ struct PodcastEpisodeMenu: View {
         else { Button("Mark as Played") { model.podcasts.setPlayed(true, tracks: [track]) } }
         if model.focusedPodcastShowID != track.sourceID { Button("Go to Show") { model.openPodcastShow(track.sourceID) } }
         TrackFileActions(model: model, track: track)
+        if model.settings.ai.enabled {
+            Divider()
+            Button("Ask AI about Episode…") { model.askAI(aboutPodcastEpisode: track) }
+        }
     }
 }
 

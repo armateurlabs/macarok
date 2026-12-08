@@ -25,5 +25,8 @@ struct AlbumMetadataAction: View {
         Button("Edit Album Metadata…") {
             if let track = model.tracksForAlbum(album).first { model.beginAlbumMetadataEditing(track) }
         }.disabled(album.tracks.isEmpty)
+        if model.settings.ai.enabled {
+            Button("Ask AI about Album…") { model.askAI(aboutAlbum: album) }
+        }
     }
 }

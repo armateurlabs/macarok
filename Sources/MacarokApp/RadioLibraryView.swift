@@ -86,6 +86,10 @@ struct RadioStationActions: View {
         } else {
             Button("Add to Favorites") { Task { await controller.saveFavorite(station) } }
         }
+        if controller.isAIEnabled {
+            Divider()
+            Button("Ask AI about Station…") { controller.askAI(about: station) }
+        }
     }
 }
 

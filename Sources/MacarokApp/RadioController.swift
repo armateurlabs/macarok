@@ -27,6 +27,12 @@ final class RadioController {
         self.model = model; self.directory = directory
     }
 
+    var isAIEnabled: Bool { model?.settings.ai.enabled ?? false }
+
+    func askAI(about station: RadioStationRecord) {
+        model?.askAI(aboutRadio: station)
+    }
+
     func reload() async {
         guard let model else { return }
         do { stations = try await model.performLibraryWork { try $0.radioStations() }; updateFavoriteResults() }

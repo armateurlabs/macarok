@@ -232,4 +232,54 @@ extension AppModel {
             return max(0, remaining).playbackTime
         }
     }
+
+    // MARK: - Voice Assistant Auto-Ducking
+
+    /// Smoothly lowers playback volume while the AI voice microphone is active,
+    /// without mutating `settings.volume` so the user's preferred level is always preserved.
+    func beginVoiceDucking(factor: Double) {
+        let clampedFactor = min(max(factor, 0.0), 0.9)
+        let target = settings.volume * clampedFactor
+        let start = player.volume
+        isVoiceDucked = true
+        voiceDuckingTask?.cancel()
+        if abs(start - target) < 0.01 {
+            player.volume = target
+            return
+        }
+        voiceDuckingTask = Task { @MainActor [weak self] in
+            let steps = 8
+            for step in 1...steps {
+                if Task.isCancelled { return }
+                guard let self else { return }
+                let t = Double(step) / Double(steps)
+                self.player.volume = start + (target - start) * t
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
+    }
+
+    /// Smoothly restores playback volume to `settings.volume` after voice dictation ends.
+    func endVoiceDucking() {
+        guard isVoiceDucked else { return }
+        isVoiceDucked = false
+        voiceDuckingTask?.cancel()
+        let start = player.volume
+        let target = settings.volume
+        if abs(start - target) < 0.01 {
+            player.volume = target
+            return
+        }
+        voiceDuckingTask = Task { @MainActor [weak self] in
+            let steps = 10
+            for step in 1...steps {
+                if Task.isCancelled { return }
+                guard let self else { return }
+                let t = Double(step) / Double(steps)
+                self.player.volume = start + (target - start) * t
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            self?.player.volume = target
+        }
+    }
 }

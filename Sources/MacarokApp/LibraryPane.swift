@@ -90,6 +90,10 @@ struct LibraryPane: View {
                                     .contextMenu {
                                         LibraryPlaybackActions(model: model, addTitle: "Add Artist to Playlist") { model.albumsForArtist(artist.name).flatMap(\.tracks) }
                                         Button("Shuffle Artist") { model.shuffle(model.albumsForArtist(artist.name).flatMap(\.tracks)) }
+                                        if model.settings.ai.enabled {
+                                            Divider()
+                                            Button("Ask AI about Artist…") { model.askAI(aboutArtist: artist.name) }
+                                        }
                                     }
                             }
                             .libraryItem(.artist(LibraryArtistGroup.normalizedName(artist.name)))
@@ -256,8 +260,9 @@ struct LibraryRefreshControl: View {
                     Image(systemName: model.isRefreshing ? "stop.fill" : "arrow.clockwise")
                     if !compact { Text(title).lineLimit(1).truncationMode(.tail) }
                 }.font(.system(size: 11))
-                    .frame(width: compact ? 22 : 126, alignment: .trailing).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(model.sources.isEmpty || model.isStoppingRefresh)
+                    .frame(width: compact ? 22 : 126, alignment: .trailing)
+            }.buttonStyle(HoverIconButtonStyle(cornerRadius: 5, horizontalPadding: 3, verticalPadding: 2))
+                .disabled(model.sources.isEmpty || model.isStoppingRefresh)
                 .fixedSize(horizontal: true, vertical: false)
                 .help(model.isRefreshing && !model.refreshProgress.isEmpty ? "\(title) · \(model.refreshProgress)" : title)
                 .accessibilityLabel(title)

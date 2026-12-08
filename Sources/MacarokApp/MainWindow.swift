@@ -14,9 +14,13 @@ struct MainWindow: View {
             Divider()
             GeometryReader { panels in
                 HSplitView {
-                    LibraryPane(model: model).frame(minWidth: 245, idealWidth: 310, maxWidth: 440, maxHeight: .infinity)
+                    if model.settings.showLibraryPanel {
+                        LibraryPane(model: model).frame(minWidth: 245, idealWidth: 310, maxWidth: 440, maxHeight: .infinity)
+                    }
                     ContextPane(model: model).frame(minWidth: 370, idealWidth: 590, maxWidth: .infinity, maxHeight: .infinity)
-                    QueuePane(model: model, player: model.player).frame(minWidth: 270, idealWidth: 330, maxWidth: 480, maxHeight: .infinity)
+                    if model.settings.showPlaylistPanel {
+                        QueuePane(model: model, player: model.player).frame(minWidth: 270, idealWidth: 330, maxWidth: 480, maxHeight: .infinity)
+                    }
                 }
                 .environment(\.emptyPanelCenterY, panels.frame(in: .global).midY)
             }
@@ -26,7 +30,9 @@ struct MainWindow: View {
                 else { Image(systemName: "checkmark").foregroundStyle(.secondary); Text(model.status).lineLimit(1) }
                 Spacer(minLength: 15)
                 if !model.scanWarnings.isEmpty {
-                    Button { model.message = AppMessage(title: "Scan Warnings", detail: model.scanWarnings.prefix(30).joined(separator: "\n")) } label: { Label("\(model.scanWarnings.count)", systemImage: "exclamationmark.triangle") }.buttonStyle(.borderless)
+                    Button { model.message = AppMessage(title: "Scan Warnings", detail: model.scanWarnings.prefix(30).joined(separator: "\n")) } label: { Label("\(model.scanWarnings.count)", systemImage: "exclamationmark.triangle") }
+                        .buttonStyle(HoverIconButtonStyle(cornerRadius: 4, horizontalPadding: 4, verticalPadding: 1))
+                        .help("Show scan warnings")
                 }
                 Text("\(model.queue.count) tracks · \(model.queueDuration.playbackTime)").monospacedDigit()
             }
@@ -38,6 +44,14 @@ struct MainWindow: View {
         .background(QueueUndoHost(model: model).frame(width: 0, height: 0))
         .onAppear { model.openMainWindow = { openWindow(id: "main") } }
         .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                Button {
+                    model.settings.showLibraryPanel.toggle()
+                } label: {
+                    Image(systemName: "sidebar.left")
+                }
+                .help(model.settings.showLibraryPanel ? "Hide Library (⌘⌥1)" : "Show Library (⌘⌥1)")
+            }
             ToolbarItem(placement: .principal) { Text("Macarok").font(.headline) }
             ToolbarItemGroup(placement: .primaryAction) {
                 let isDark = model.settings.appearance.isEffectivelyDark(systemColorScheme: colorScheme)
@@ -47,12 +61,19 @@ struct MainWindow: View {
                     Image(systemName: isDark ? "moon" : "sun.max")
                 }
                 .help(isDark ? "Switch to Light Mode" : "Switch to Dark Mode")
-                SettingsLink { Image(systemName: "slider.horizontal.3") }.help("Settings")
+                SettingsLink { Image(systemName: "slider.horizontal.3") }.help("Settings (⌘,)")
+                Button {
+                    model.settings.showPlaylistPanel.toggle()
+                } label: {
+                    Image(systemName: "sidebar.right")
+                }
+                .help(model.settings.showPlaylistPanel ? "Hide Active Playlist (⌘⌥3)" : "Show Active Playlist (⌘⌥3)")
             }
         }
         .sheet(isPresented: $model.showsEqualizer) { EqualizerSheet(model: model) }
         .sheet(isPresented: $model.showsSmartPlaylists) { SmartPlaylistManagerSheet(model: model) }
         .sheet(isPresented: $model.showsOpenSubsonicSync) { OpenSubsonicSyncSheet(model: model) }
+        .sheet(isPresented: $model.showsOnboarding) { OnboardingView(model: model) }
         .sheet(isPresented: Binding(get: { model.addSourcePresenter == .mainWindow }, set: { if !$0 && model.addSourcePresenter == .mainWindow { model.addSourcePresenter = nil } })) { AddSourceSheet(model: model) }
         .sheet(item: $model.editingTrack) { MetadataEditor(model: model, track: $0) }
         .sheet(item: Binding(get: { model.similarity.request }, set: { model.similarity.request = $0 })) { SimilarPlaylistSheet(model: model, request: $0) }
@@ -76,12 +97,34 @@ struct TransportBar: View {
 
     var body: some View {
         HStack(spacing: 20) {
-            HStack(spacing: 12) {
-                Button(action: model.previous) { Image(systemName: "backward.end.fill") }.help("Previous track")
-                Button(action: model.togglePlayback) { Image(systemName: [.playing, .opening, .buffering].contains(player.state) || model.playbackIntentQueueID != nil ? "pause.fill" : "play.fill").font(.system(size: 19)).frame(width: 34, height: 34) }
-                    .buttonStyle(.bordered).clipShape(Circle()).help("Play / Pause (Space)")
-                Button { model.advance() } label: { Image(systemName: "forward.end.fill") }.help("Next track")
-            }.buttonStyle(.borderless).disabled(model.queue.isEmpty && model.selectedTrack == nil)
+            HStack(spacing: 10) {
+                Button(action: model.previous) {
+                    Image(systemName: "backward.end.fill")
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(HoverIconButtonStyle(horizontalPadding: 3, verticalPadding: 3))
+                .help("Previous track")
+                .accessibilityLabel("Previous track")
+
+                Button(action: model.togglePlayback) {
+                    Image(systemName: [.playing, .opening, .buffering].contains(player.state) || model.playbackIntentQueueID != nil ? "pause.fill" : "play.fill")
+                        .font(.system(size: 19))
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.bordered)
+                .clipShape(Circle())
+                .hoverHighlight(cornerRadius: 18)
+                .help("Play / Pause (Space)")
+                .accessibilityLabel("Play / Pause")
+
+                Button { model.advance() } label: {
+                    Image(systemName: "forward.end.fill")
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(HoverIconButtonStyle(horizontalPadding: 3, verticalPadding: 3))
+                .help("Next track")
+                .accessibilityLabel("Next track")
+            }.disabled(model.queue.isEmpty && model.selectedTrack == nil)
             if let track = model.currentTrack {
                 // One boxed unit: artwork, then the track details, then the timeline on the same line.
                 HStack(spacing: 12) {
@@ -105,8 +148,10 @@ struct TransportBar: View {
                             .frame(maxWidth: .infinity)
                     }
                     ShareButton(help: "Share", share: { model.share(track, from: $0) }) {
-                        Image(systemName: "square.and.arrow.up").font(.system(size: 13)).frame(width: 24, height: 24).contentShape(Rectangle())
-                    }.buttonStyle(.borderless).accessibilityIdentifier("transportShare")
+                        Image(systemName: "square.and.arrow.up").font(.system(size: 13)).frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(HoverIconButtonStyle(horizontalPadding: 2, verticalPadding: 2))
+                    .accessibilityIdentifier("transportShare")
                 }
                 .padding(.trailing, 12).frame(height: 48)
                 .background(Color(nsColor: .controlBackgroundColor).opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
@@ -117,7 +162,21 @@ struct TransportBar: View {
             }
             if let fraction = model.streamingBufferFraction { ProgressView(value: fraction).progressViewStyle(.circular).controlSize(.small).help("Buffering: \(Int(fraction * 100))%") }
             else if player.state == .buffering || player.state == .opening { ProgressView().controlSize(.small).help("Buffering…") }
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                if model.settings.ai.enabled {
+                    let isAIActive = model.centerPage == .ai
+                    Button {
+                        model.toggleAIAssistant()
+                    } label: {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(isAIActive ? Color.accentColor : Color.secondary)
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(HoverIconButtonStyle(isActive: isAIActive, cornerRadius: 5, horizontalPadding: 3, verticalPadding: 2))
+                    .help(aiAssistantTooltip)
+                    .accessibilityLabel("AI Assistant")
+                    .accessibilityIdentifier("transportAIAssistantButton")
+                }
                 Button {
                     showsAudioControls.toggle()
                 } label: {
@@ -136,20 +195,25 @@ struct TransportBar: View {
                                 .foregroundStyle(Color.accentColor)
                         }
                     }
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 3)
-                    .background(audioControlsHighlighted ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                    .frame(minWidth: 22, minHeight: 22)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(HoverIconButtonStyle(isActive: audioControlsHighlighted, cornerRadius: 5, horizontalPadding: 5, verticalPadding: 2))
                 .help("Audio controls: speed, output device, ReplayGain, equalizer, sleep timer")
                 .accessibilityLabel("Audio controls")
                 .popover(isPresented: $showsAudioControls, arrowEdge: .bottom) {
                     AudioControlsPopover(model: model, player: player)
                 }
-                Image(systemName: "speaker.wave.1").foregroundStyle(.secondary)
+                Image(systemName: "speaker.wave.1").foregroundStyle(.secondary).help("Volume")
                 Slider(value: $model.settings.volume, in: 0...1).frame(width: 78).controlSize(.mini).help("Volume")
             }
         }.padding(.horizontal, 20).padding(.vertical, 12).background(.bar)
+    }
+
+    private var aiAssistantTooltip: String {
+        if let shortcut = model.aiAssistantShortcutDisplay {
+            return model.centerPage == .ai ? "Hide AI Assistant (\(shortcut))" : "Show AI Assistant (\(shortcut))"
+        }
+        return model.centerPage == .ai ? "Hide AI Assistant" : "Show AI Assistant"
     }
 
     private var audioControlsHighlighted: Bool {
@@ -241,10 +305,9 @@ struct QueuePane: View {
                     } label: {
                         Image(systemName: "magnifyingglass")
                             .frame(width: 22, height: 23)
-                            .background(showsFilter || isFiltering ? Color.accentColor.opacity(0.17) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
                             .foregroundStyle(showsFilter || isFiltering ? Color.accentColor : Color.secondary)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(HoverIconButtonStyle(isActive: showsFilter || isFiltering, cornerRadius: 5, horizontalPadding: 1, verticalPadding: 0))
                     .help(showsFilter ? "Hide playlist filter" : "Filter active playlist")
                     .accessibilityLabel("Filter active playlist")
                 }
@@ -443,6 +506,9 @@ private struct QueueEntryMenu: View {
             model.toggleStopAfterTrack(item.id)
         }
         Button("Show in Library") { if !model.scopeIncludes(sourceID: item.track.sourceID) { model.sourceID = item.track.sourceID }; model.inspect(item.track) }
+        if model.settings.ai.enabled {
+            Button("Ask AI about Track…") { model.askAI(about: item.track) }
+        }
         TrackFileActions(model: model, track: item.track)
         Divider()
         if let session = similarity.session {
@@ -526,19 +592,21 @@ struct PlaylistControls: View {
     let location: String
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Button(action: model.shuffleQueue) { Image(systemName: "shuffle").frame(width: 22, height: 23) }
+                .buttonStyle(HoverIconButtonStyle(cornerRadius: 5, horizontalPadding: 1, verticalPadding: 0))
                 .help("Shuffle playlist").accessibilityLabel("Shuffle playlist")
                 .accessibilityIdentifier("playlistShuffle-\(location)").disabled(model.queue.count < 2 || model.similarity.isMixing)
             Button(action: model.cycleRepeat) {
                 Image(systemName: model.settings.repeatMode.symbol).frame(width: 22, height: 23)
-                    .background(model.settings.repeatMode == .none ? Color.clear : Color.accentColor.opacity(0.17), in: RoundedRectangle(cornerRadius: 5))
                     .foregroundStyle(model.settings.repeatMode == .none ? Color.secondary : Color.accentColor)
             }
+            .buttonStyle(HoverIconButtonStyle(isActive: model.settings.repeatMode != .none, cornerRadius: 5, horizontalPadding: 1, verticalPadding: 0))
             .help("Repeat: \(model.settings.repeatMode.title) · Next: \(model.settings.repeatMode.next.title)")
             .accessibilityLabel("Repeat: \(model.settings.repeatMode.title)").accessibilityIdentifier("playlistRepeat-\(location)")
             .disabled(model.similarity.isMixing)
             Button(action: model.clearQueue) { Image(systemName: "trash").frame(width: 22, height: 23) }
+                .buttonStyle(HoverIconButtonStyle(cornerRadius: 5, horizontalPadding: 1, verticalPadding: 0))
                 .help("Clear playlist").accessibilityLabel("Clear playlist")
                 .accessibilityIdentifier("playlistClear-\(location)").disabled(model.queue.isEmpty)
             Menu {
@@ -551,11 +619,15 @@ struct PlaylistControls: View {
                 }
                 Button("Save Playlist…", action: model.savePlaylist).disabled(model.queue.isEmpty)
                 Button("Export Playlist…", action: model.exportPlaylist).disabled(model.queue.isEmpty)
-            } label: { Image(systemName: "ellipsis").frame(width: 22, height: 23) }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(width: 22, height: 23)
+                    .hoverHighlight(cornerRadius: 5)
+            }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .help("Playlist actions").accessibilityLabel("Playlist actions").accessibilityIdentifier("playlistMore-\(location)")
         }
-        .font(.system(size: 12)).buttonStyle(.borderless).fixedSize().layoutPriority(1)
+        .font(.system(size: 12)).fixedSize().layoutPriority(1)
     }
 }
 
