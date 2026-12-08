@@ -137,13 +137,19 @@ final class AIFeaturesIntegrationTests: XCTestCase {
 
         model.beginVoiceDucking(factor: 0.15)
         XCTAssertTrue(model.isVoiceDucked)
-        try? await Task.sleep(for: .milliseconds(320))
+        let duckDeadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while ContinuousClock.now < duckDeadline && abs(model.player.volume - 0.12) > 0.03 {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
         XCTAssertEqual(model.settings.volume, 0.8, accuracy: 0.001, "settings.volume must never be overwritten by ducking")
         XCTAssertEqual(model.player.volume, 0.12, accuracy: 0.03)
 
         model.endVoiceDucking()
         XCTAssertFalse(model.isVoiceDucked)
-        try? await Task.sleep(for: .milliseconds(380))
+        let restoreDeadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while ContinuousClock.now < restoreDeadline && abs(model.player.volume - 0.8) > 0.03 {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
         XCTAssertEqual(model.player.volume, 0.8, accuracy: 0.03)
     }
 

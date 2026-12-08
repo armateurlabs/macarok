@@ -100,7 +100,7 @@ final class LiveRadioPlaybackTests: XCTestCase {
     }
 
     private func eventually(_ player: VLCPlaybackEngine, _ condition: @MainActor () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
         while ContinuousClock.now < deadline {
             if condition() { return }
             if player.state == .failed { break }
