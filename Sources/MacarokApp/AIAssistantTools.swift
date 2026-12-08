@@ -43,8 +43,8 @@ enum MacarokAIToolKit {
             ),
             AIToolDefinition(
                 name: "get_listenbrainz_data",
-                description: "Read recent listens or playing-now status from the user's connected ListenBrainz account in Macarok.",
-                inputSchemaJSON: #"{"type":"object","properties":{"query":{"type":"string","enum":["recent_listens","playing_now"]},"username":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}"#,
+                description: "Read free, open-source ListenBrainz data: user profile & total listen count, recent listens, playing-now status, top artists, top albums (releases), top tracks (recordings), loved tracks, listening activity (by range: all_time, this_week, week, this_month, month, quarter, half_yearly, this_year, year), or similar artists (works even without a ListenBrainz account).",
+                inputSchemaJSON: #"{"type":"object","properties":{"query":{"type":"string","enum":["profile","recent_listens","playing_now","top_artists","top_albums","top_tracks","loved_tracks","listening_activity","similar_artists"]},"range":{"type":"string","enum":["all_time","this_week","week","this_month","month","quarter","half_yearly","this_year","year"]},"artist":{"type":"string"},"username":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}"#,
                 risk: .readOnly
             ),
             AIToolDefinition(
@@ -537,49 +537,231 @@ enum MacarokAIToolKit {
             default:
                 return encodeJSON(["error": "Unsupported Last.fm query '\(query)'."])
             }
+        } catch let error as LastFMError where error.isProRequired {
+            return encodeJSON([
+                "error": error.localizedDescription,
+                "code": 33,
+                "reason": "pro_required",
+                "hint": "This is a Last.fm API policy change (not a temporary server outage or expired session). Reconnecting will not resolve it unless the account owning the API key has an active Last.fm Pro subscription. Suggest ListenBrainz or local library stats instead."
+            ])
         } catch {
             return encodeJSON(["error": error.localizedDescription])
         }
     }
 
     private static func executeListenBrainzData(args: [String: Any], model: AppModel) async -> String {
+        guard model.settings.ai.listenBrainzReadEnabled else {
+            return encodeJSON(["error": "ListenBrainz reading is disabled in Settings › AI Assistant."])
+        }
+        let query = (args["query"] as? String ?? "recent_listens").trimmingCharacters(in: .whitespacesAndNewlines)
+        let limit = max(1, min(50, args["limit"] as? Int ?? 15))
+        let rawRange = (args["range"] as? String) ?? (args["period"] as? String) ?? "all_time"
+        let range = ListenBrainzStatsRange(flexible: rawRange)
+
+        // Similar artists uses ListenBrainz's public MusicBrainz + Labs similarity API and requires no account.
+        if query == "similar_artists" {
+            let artist = (args["artist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? model.currentTrack?.artist ?? ""
+            guard !artist.isEmpty else {
+                return encodeJSON(["error": "An artist name is required for similar_artists."])
+            }
+            do {
+                let similar = try await ListenBrainzClient().similarArtists(artist: artist)
+                let rows: [[String: Any]] = similar.prefix(limit).map {
+                    ["name": $0.name, "match": round($0.score * 100) / 100]
+                }
+                return encodeJSON(["artist": artist, "count": rows.count, "similarArtists": rows])
+            } catch {
+                return encodeJSON(["error": error.localizedDescription])
+            }
+        }
+
         let requestedUser = (args["username"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let username = (requestedUser?.isEmpty == false ? requestedUser : nil) ?? model.listenBrainz?.username,
               !username.isEmpty else {
-            return encodeJSON(["error": "ListenBrainz is not connected in Macarok Settings › Services."])
+            return encodeJSON(["error": "ListenBrainz is not connected in Macarok Settings › Services (or provide a public username)."])
         }
-        let query = args["query"] as? String ?? "recent_listens"
-        let limit = max(1, min(50, args["limit"] as? Int ?? 15))
-        let encodedUser = username.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? username
-        let endpointString = query == "playing_now"
-            ? "https://api.listenbrainz.org/1/user/\(encodedUser)/playing-now"
-            : "https://api.listenbrainz.org/1/user/\(encodedUser)/listens?count=\(limit)"
-        guard let url = URL(string: endpointString) else {
-            return encodeJSON(["error": "Invalid ListenBrainz URL."])
-        }
+
+        let client = model.listenBrainz?.apiClient ?? ListenBrainzScrobbleClient()
+        let token = model.listenBrainz?.apiToken
+        let iso = ISO8601DateFormatter()
+
         do {
-            var req = URLRequest(url: url)
-            req.timeoutInterval = 15
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
-            let (data, response) = try await URLSession.shared.data(for: req)
-            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                return encodeJSON(["error": "ListenBrainz returned HTTP \(http.statusCode)."])
-            }
-            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let payload = json["payload"] as? [String: Any] else {
-                return encodeJSON(["error": "Unexpected ListenBrainz response."])
-            }
-            let listens = payload["listens"] as? [[String: Any]] ?? []
-            let rows: [[String: Any]] = listens.prefix(limit).compactMap { entry in
-                guard let meta = entry["track_metadata"] as? [String: Any] else { return nil }
-                return [
-                    "title": meta["track_name"] as? String ?? "",
-                    "artist": meta["artist_name"] as? String ?? "",
-                    "album": meta["release_name"] as? String ?? "",
-                    "playingNow": entry["playing_now"] as? Bool ?? false
+            switch query {
+            case "profile":
+                let totalListens = try await client.listenCount(username: username, token: token)
+                let nowPlaying = try? await client.playingNow(username: username, token: token)
+                var result: [String: Any] = [
+                    "username": username,
+                    "listenCount": totalListens,
+                    "profileURL": "https://listenbrainz.org/user/\(username)/"
                 ]
+                if let nowPlaying {
+                    result["playingNow"] = [
+                        "title": nowPlaying.title,
+                        "artist": nowPlaying.artist,
+                        "album": nowPlaying.album
+                    ]
+                }
+                return encodeJSON(result)
+
+            case "recent_listens":
+                let listens = try await client.recentListens(username: username, limit: limit, token: token)
+                let rows: [[String: Any]] = listens.map { item in
+                    var row: [String: Any] = [
+                        "title": item.title,
+                        "artist": item.artist,
+                        "album": item.album,
+                        "playingNow": item.playingNow
+                    ]
+                    if let listenedAt = item.listenedAt { row["listenedAt"] = iso.string(from: listenedAt) }
+                    if let mbid = item.recordingMBID { row["recordingMBID"] = mbid }
+                    return row
+                }
+                return encodeJSON(["username": username, "count": rows.count, "listens": rows])
+
+            case "playing_now":
+                if let current = try await client.playingNow(username: username, token: token) {
+                    return encodeJSON([
+                        "username": username,
+                        "playingNow": true,
+                        "track": [
+                            "title": current.title,
+                            "artist": current.artist,
+                            "album": current.album
+                        ]
+                    ])
+                }
+                return encodeJSON(["username": username, "playingNow": false])
+
+            case "top_artists":
+                let page = try await client.topArtists(username: username, range: range, limit: limit, token: token)
+                if page.statsUnavailable {
+                    return encodeJSON([
+                        "username": username,
+                        "range": page.range.rawValue,
+                        "statsUnavailable": true,
+                        "artists": [],
+                        "note": "ListenBrainz has not computed top artist stats for range '\(page.range.rawValue)' yet. Try 'all_time' or 'year'."
+                    ])
+                }
+                let rows: [[String: Any]] = page.items.enumerated().map { index, item in
+                    var row: [String: Any] = ["rank": index + 1, "name": item.name, "listenCount": item.listenCount]
+                    if let mbid = item.mbid { row["mbid"] = mbid }
+                    return row
+                }
+                return encodeJSON([
+                    "username": username,
+                    "range": page.range.rawValue,
+                    "totalArtists": page.totalCount,
+                    "count": rows.count,
+                    "artists": rows
+                ])
+
+            case "top_albums":
+                let page = try await client.topReleases(username: username, range: range, limit: limit, token: token)
+                if page.statsUnavailable {
+                    return encodeJSON([
+                        "username": username,
+                        "range": page.range.rawValue,
+                        "statsUnavailable": true,
+                        "albums": [],
+                        "note": "ListenBrainz has not computed top album stats for range '\(page.range.rawValue)' yet. Try 'all_time' or 'year'."
+                    ])
+                }
+                let rows: [[String: Any]] = page.items.enumerated().map { index, item in
+                    var row: [String: Any] = [
+                        "rank": index + 1,
+                        "name": item.name,
+                        "artist": item.artist,
+                        "listenCount": item.listenCount
+                    ]
+                    if let mbid = item.mbid { row["mbid"] = mbid }
+                    return row
+                }
+                return encodeJSON([
+                    "username": username,
+                    "range": page.range.rawValue,
+                    "totalAlbums": page.totalCount,
+                    "count": rows.count,
+                    "albums": rows
+                ])
+
+            case "top_tracks":
+                let page = try await client.topRecordings(username: username, range: range, limit: limit, token: token)
+                if page.statsUnavailable {
+                    return encodeJSON([
+                        "username": username,
+                        "range": page.range.rawValue,
+                        "statsUnavailable": true,
+                        "tracks": [],
+                        "note": "ListenBrainz has not computed top track stats for range '\(page.range.rawValue)' yet. Try 'all_time' or 'year'."
+                    ])
+                }
+                let rows: [[String: Any]] = page.items.enumerated().map { index, item in
+                    var row: [String: Any] = [
+                        "rank": index + 1,
+                        "title": item.title,
+                        "artist": item.artist,
+                        "album": item.album,
+                        "listenCount": item.listenCount
+                    ]
+                    if let mbid = item.recordingMBID { row["recordingMBID"] = mbid }
+                    return row
+                }
+                return encodeJSON([
+                    "username": username,
+                    "range": page.range.rawValue,
+                    "totalTracks": page.totalCount,
+                    "count": rows.count,
+                    "tracks": rows
+                ])
+
+            case "loved_tracks":
+                let result = try await client.lovedTracks(username: username, limit: limit, token: token)
+                let rows: [[String: Any]] = result.tracks.map { item in
+                    var row: [String: Any] = [
+                        "title": item.title,
+                        "artist": item.artist,
+                        "album": item.album
+                    ]
+                    if let mbid = item.recordingMBID { row["recordingMBID"] = mbid }
+                    if let created = item.createdAt { row["lovedAt"] = iso.string(from: created) }
+                    return row
+                }
+                return encodeJSON([
+                    "username": username,
+                    "totalLoved": result.totalCount,
+                    "count": rows.count,
+                    "tracks": rows
+                ])
+
+            case "listening_activity":
+                let activityRange = (args["range"] as? String) != nil || (args["period"] as? String) != nil ? range : .year
+                let page = try await client.listeningActivity(username: username, range: activityRange, token: token)
+                if page.statsUnavailable {
+                    return encodeJSON([
+                        "username": username,
+                        "range": page.range.rawValue,
+                        "statsUnavailable": true,
+                        "activity": [],
+                        "note": "ListenBrainz has not computed listening activity for range '\(page.range.rawValue)' yet. Try 'all_time' or 'year'."
+                    ])
+                }
+                let nonEmpty = page.items.filter { $0.listenCount > 0 }
+                let buckets = (nonEmpty.isEmpty ? page.items : nonEmpty).suffix(limit)
+                let rows: [[String: Any]] = buckets.map { item in
+                    ["timeRange": item.timeRange, "listenCount": item.listenCount]
+                }
+                return encodeJSON([
+                    "username": username,
+                    "range": page.range.rawValue,
+                    "totalListensInRange": page.totalCount,
+                    "buckets": rows
+                ])
+
+            default:
+                return encodeJSON(["error": "Unsupported ListenBrainz query '\(query)'."])
             }
-            return encodeJSON(["username": username, "count": rows.count, "listens": rows])
         } catch {
             return encodeJSON(["error": error.localizedDescription])
         }

@@ -98,12 +98,25 @@ final class LastFMTests: XCTestCase {
     }
 
     func testHTTP200APIErrorsAndRateLimitsRemainTyped() async throws {
-        let server = LastFMHTTPFixture(replies: [#"{"error":9,"message":"Invalid session"}"#, #"{"error":29,"message":"Rate limited"}"#])
+        let server = LastFMHTTPFixture(replies: [
+            #"{"error":9,"message":"Invalid session"}"#,
+            #"{"error":29,"message":"Rate limited"}"#
+        ])
         let client = LastFMClient(credentials: application(), transport: { try await server.send($0) })
         do { _ = try await client.requestToken(); XCTFail("HTTP 200 must not hide an API error.") }
         catch let error as LastFMError { XCTAssertTrue(error.isInvalidSession) }
         do { _ = try await client.requestToken(); XCTFail("Rate limiting must not be a success.") }
         catch let error as LastFMError { XCTAssertTrue(error.isRetryable) }
+        let proClient = LastFMClient(credentials: application(), transport: { _ in
+            (Data(#"{"error":33,"message":"Pro Required"}"#.utf8),
+             HTTPURLResponse(url: URL(string: "https://ws.audioscrobbler.com/2.0/")!, statusCode: 403, httpVersion: nil, headerFields: nil)!)
+        })
+        do { _ = try await proClient.userInfo(username: "listener"); XCTFail("Error 33 must throw LastFMError.api(33).") }
+        catch let error as LastFMError {
+            XCTAssertTrue(error.isProRequired)
+            XCTAssertFalse(error.isRetryable)
+            XCTAssertTrue(error.localizedDescription.contains("Last.fm Pro"))
+        }
         let limited = LastFMHTTPFixture(replies: [#"{"error":29,"message":"Rate limited"}"#], status: 429, headers: ["Retry-After": "120"])
         let limitedClient = LastFMClient(credentials: application(), transport: { try await limited.send($0) })
         do { _ = try await limitedClient.requestToken(); XCTFail("A rate-limit response must preserve its cooldown.") }

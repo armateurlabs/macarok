@@ -138,7 +138,7 @@ public final class ACPTransport: AIAgentTransport, @unchecked Sendable {
                             ],
                             "clientInfo": [
                                 "name": "Macarok",
-                                "version": "1.2.0"
+                                "version": "1.2.1"
                             ]
                         ]
                     )

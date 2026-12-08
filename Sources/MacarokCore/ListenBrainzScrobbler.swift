@@ -93,6 +93,140 @@ public enum ListenBrainzError: LocalizedError, Equatable, Sendable {
     }
 }
 
+public enum ListenBrainzStatsRange: String, CaseIterable, Sendable {
+    case allTime = "all_time"
+    case thisWeek = "this_week"
+    case week = "week"
+    case thisMonth = "this_month"
+    case month = "month"
+    case quarter = "quarter"
+    case halfYearly = "half_yearly"
+    case thisYear = "this_year"
+    case year = "year"
+
+    /// Parses canonical ListenBrainz ranges as well as Last.fm period aliases (`overall`, `7day`, `1month`, `3month`, `6month`, `12month`).
+    public init(flexible rawValue: String) {
+        let normalized = rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let exact = Self(rawValue: normalized) {
+            self = exact
+            return
+        }
+        switch normalized {
+        case "overall", "all", "alltime": self = .allTime
+        case "7day", "7days", "last_week": self = .week
+        case "1month", "30day", "last_month": self = .month
+        case "3month", "3months", "90day": self = .quarter
+        case "6month", "6months", "halfyear": self = .halfYearly
+        case "12month", "12months", "1year", "last_year": self = .year
+        default: self = .allTime
+        }
+    }
+}
+
+public struct ListenBrainzListen: Equatable, Sendable {
+    public var title: String
+    public var artist: String
+    public var album: String
+    public var listenedAt: Date?
+    public var playingNow: Bool
+    public var recordingMBID: String?
+
+    public init(title: String, artist: String, album: String = "", listenedAt: Date? = nil, playingNow: Bool = false, recordingMBID: String? = nil) {
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.listenedAt = listenedAt
+        self.playingNow = playingNow
+        self.recordingMBID = recordingMBID
+    }
+}
+
+public struct ListenBrainzTopArtist: Equatable, Sendable {
+    public var name: String
+    public var listenCount: Int
+    public var mbid: String?
+
+    public init(name: String, listenCount: Int, mbid: String? = nil) {
+        self.name = name
+        self.listenCount = listenCount
+        self.mbid = mbid
+    }
+}
+
+public struct ListenBrainzTopRelease: Equatable, Sendable {
+    public var name: String
+    public var artist: String
+    public var listenCount: Int
+    public var mbid: String?
+
+    public init(name: String, artist: String, listenCount: Int, mbid: String? = nil) {
+        self.name = name
+        self.artist = artist
+        self.listenCount = listenCount
+        self.mbid = mbid
+    }
+}
+
+public struct ListenBrainzTopRecording: Equatable, Sendable {
+    public var title: String
+    public var artist: String
+    public var album: String
+    public var listenCount: Int
+    public var recordingMBID: String?
+
+    public init(title: String, artist: String, album: String = "", listenCount: Int, recordingMBID: String? = nil) {
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.listenCount = listenCount
+        self.recordingMBID = recordingMBID
+    }
+}
+
+public struct ListenBrainzActivityBucket: Equatable, Sendable {
+    public var timeRange: String
+    public var listenCount: Int
+    public var fromTimestamp: Int?
+    public var toTimestamp: Int?
+
+    public init(timeRange: String, listenCount: Int, fromTimestamp: Int? = nil, toTimestamp: Int? = nil) {
+        self.timeRange = timeRange
+        self.listenCount = listenCount
+        self.fromTimestamp = fromTimestamp
+        self.toTimestamp = toTimestamp
+    }
+}
+
+public struct ListenBrainzLovedTrack: Equatable, Sendable {
+    public var title: String
+    public var artist: String
+    public var album: String
+    public var recordingMBID: String?
+    public var createdAt: Date?
+
+    public init(title: String, artist: String, album: String = "", recordingMBID: String? = nil, createdAt: Date? = nil) {
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.recordingMBID = recordingMBID
+        self.createdAt = createdAt
+    }
+}
+
+public struct ListenBrainzStatsPage<Item: Equatable & Sendable>: Equatable, Sendable {
+    public var items: [Item]
+    public var totalCount: Int
+    public var range: ListenBrainzStatsRange
+    public var statsUnavailable: Bool
+
+    public init(items: [Item], totalCount: Int, range: ListenBrainzStatsRange, statsUnavailable: Bool = false) {
+        self.items = items
+        self.totalCount = totalCount
+        self.range = range
+        self.statsUnavailable = statsUnavailable
+    }
+}
+
 public struct ListenBrainzOutboxSummary: Equatable, Sendable {
     public var pending: Int
     public var failed: Int
@@ -259,6 +393,273 @@ public actor ListenBrainzScrobbleClient {
             "payload": payload
         ]
         try await postListens(body: body, token: token)
+    }
+
+    // MARK: - Read API (Profile, Listens, Charts, Activity & Loved Tracks)
+
+    public func listenCount(username: String, token: String? = nil) async throws -> Int {
+        let encoded = try encodedUsername(username)
+        guard let json = try await getJSON(path: "user/\(encoded)/listen-count", queryItems: [], token: token),
+              let payload = json["payload"] as? [String: Any],
+              let count = Self.integer(payload["count"]) else {
+            throw ListenBrainzError.invalidResponse
+        }
+        return count
+    }
+
+    public func recentListens(username: String, limit: Int = 25, token: String? = nil) async throws -> [ListenBrainzListen] {
+        let encoded = try encodedUsername(username)
+        let clamped = max(1, min(100, limit))
+        guard let json = try await getJSON(
+            path: "user/\(encoded)/listens",
+            queryItems: [URLQueryItem(name: "count", value: "\(clamped)")],
+            token: token
+        ),
+              let payload = json["payload"] as? [String: Any] else {
+            throw ListenBrainzError.invalidResponse
+        }
+        let listens = payload["listens"] as? [[String: Any]] ?? []
+        return listens.prefix(clamped).compactMap(Self.parseListen)
+    }
+
+    public func playingNow(username: String, token: String? = nil) async throws -> ListenBrainzListen? {
+        let encoded = try encodedUsername(username)
+        guard let json = try await getJSON(path: "user/\(encoded)/playing-now", queryItems: [], token: token),
+              let payload = json["payload"] as? [String: Any] else {
+            throw ListenBrainzError.invalidResponse
+        }
+        let listens = payload["listens"] as? [[String: Any]] ?? []
+        return listens.compactMap(Self.parseListen).first
+    }
+
+    public func topArtists(
+        username: String,
+        range: ListenBrainzStatsRange = .allTime,
+        limit: Int = 25,
+        token: String? = nil
+    ) async throws -> ListenBrainzStatsPage<ListenBrainzTopArtist> {
+        let encoded = try encodedUsername(username)
+        let clamped = max(1, min(100, limit))
+        guard let json = try await getJSON(
+            path: "stats/user/\(encoded)/artists",
+            queryItems: [
+                URLQueryItem(name: "range", value: range.rawValue),
+                URLQueryItem(name: "count", value: "\(clamped)")
+            ],
+            token: token,
+            allowNoContent: true
+        ) else {
+            return ListenBrainzStatsPage(items: [], totalCount: 0, range: range, statsUnavailable: true)
+        }
+        guard let payload = json["payload"] as? [String: Any] else { throw ListenBrainzError.invalidResponse }
+        let rows = payload["artists"] as? [[String: Any]] ?? []
+        let items: [ListenBrainzTopArtist] = rows.prefix(clamped).compactMap { row in
+            guard let name = row["artist_name"] as? String, !name.isEmpty else { return nil }
+            let count = Self.integer(row["listen_count"]) ?? 0
+            let mbid = (row["artist_mbid"] as? String) ?? (row["artist_mbids"] as? [String])?.first
+            return ListenBrainzTopArtist(name: name, listenCount: count, mbid: mbid)
+        }
+        let total = Self.integer(payload["total_artist_count"]) ?? items.count
+        return ListenBrainzStatsPage(items: items, totalCount: total, range: range, statsUnavailable: false)
+    }
+
+    public func topReleases(
+        username: String,
+        range: ListenBrainzStatsRange = .allTime,
+        limit: Int = 25,
+        token: String? = nil
+    ) async throws -> ListenBrainzStatsPage<ListenBrainzTopRelease> {
+        let encoded = try encodedUsername(username)
+        let clamped = max(1, min(100, limit))
+        guard let json = try await getJSON(
+            path: "stats/user/\(encoded)/releases",
+            queryItems: [
+                URLQueryItem(name: "range", value: range.rawValue),
+                URLQueryItem(name: "count", value: "\(clamped)")
+            ],
+            token: token,
+            allowNoContent: true
+        ) else {
+            return ListenBrainzStatsPage(items: [], totalCount: 0, range: range, statsUnavailable: true)
+        }
+        guard let payload = json["payload"] as? [String: Any] else { throw ListenBrainzError.invalidResponse }
+        let rows = payload["releases"] as? [[String: Any]] ?? []
+        let items: [ListenBrainzTopRelease] = rows.prefix(clamped).compactMap { row in
+            guard let name = row["release_name"] as? String, !name.isEmpty else { return nil }
+            let artist = row["artist_name"] as? String ?? ""
+            let count = Self.integer(row["listen_count"]) ?? 0
+            let mbid = row["release_mbid"] as? String
+            return ListenBrainzTopRelease(name: name, artist: artist, listenCount: count, mbid: mbid)
+        }
+        let total = Self.integer(payload["total_release_count"]) ?? items.count
+        return ListenBrainzStatsPage(items: items, totalCount: total, range: range, statsUnavailable: false)
+    }
+
+    public func topRecordings(
+        username: String,
+        range: ListenBrainzStatsRange = .allTime,
+        limit: Int = 25,
+        token: String? = nil
+    ) async throws -> ListenBrainzStatsPage<ListenBrainzTopRecording> {
+        let encoded = try encodedUsername(username)
+        let clamped = max(1, min(100, limit))
+        guard let json = try await getJSON(
+            path: "stats/user/\(encoded)/recordings",
+            queryItems: [
+                URLQueryItem(name: "range", value: range.rawValue),
+                URLQueryItem(name: "count", value: "\(clamped)")
+            ],
+            token: token,
+            allowNoContent: true
+        ) else {
+            return ListenBrainzStatsPage(items: [], totalCount: 0, range: range, statsUnavailable: true)
+        }
+        guard let payload = json["payload"] as? [String: Any] else { throw ListenBrainzError.invalidResponse }
+        let rows = payload["recordings"] as? [[String: Any]] ?? []
+        let items: [ListenBrainzTopRecording] = rows.prefix(clamped).compactMap { row in
+            guard let title = row["track_name"] as? String, !title.isEmpty else { return nil }
+            let artist = row["artist_name"] as? String ?? ""
+            let album = row["release_name"] as? String ?? ""
+            let count = Self.integer(row["listen_count"]) ?? 0
+            let mbid = row["recording_mbid"] as? String
+            return ListenBrainzTopRecording(title: title, artist: artist, album: album, listenCount: count, recordingMBID: mbid)
+        }
+        let total = Self.integer(payload["total_recording_count"]) ?? items.count
+        return ListenBrainzStatsPage(items: items, totalCount: total, range: range, statsUnavailable: false)
+    }
+
+    public func listeningActivity(
+        username: String,
+        range: ListenBrainzStatsRange = .year,
+        token: String? = nil
+    ) async throws -> ListenBrainzStatsPage<ListenBrainzActivityBucket> {
+        let encoded = try encodedUsername(username)
+        guard let json = try await getJSON(
+            path: "stats/user/\(encoded)/listening-activity",
+            queryItems: [URLQueryItem(name: "range", value: range.rawValue)],
+            token: token,
+            allowNoContent: true
+        ) else {
+            return ListenBrainzStatsPage(items: [], totalCount: 0, range: range, statsUnavailable: true)
+        }
+        guard let payload = json["payload"] as? [String: Any] else { throw ListenBrainzError.invalidResponse }
+        let rows = payload["listening_activity"] as? [[String: Any]] ?? []
+        let items: [ListenBrainzActivityBucket] = rows.compactMap { row in
+            guard let label = row["time_range"] as? String else { return nil }
+            let count = Self.integer(row["listen_count"]) ?? 0
+            return ListenBrainzActivityBucket(
+                timeRange: label,
+                listenCount: count,
+                fromTimestamp: Self.integer(row["from_ts"]),
+                toTimestamp: Self.integer(row["to_ts"])
+            )
+        }
+        let total = items.reduce(0) { $0 + $1.listenCount }
+        return ListenBrainzStatsPage(items: items, totalCount: total, range: range, statsUnavailable: false)
+    }
+
+    public func lovedTracks(username: String, limit: Int = 25, token: String? = nil) async throws -> (tracks: [ListenBrainzLovedTrack], totalCount: Int) {
+        let encoded = try encodedUsername(username)
+        let clamped = max(1, min(100, limit))
+        guard let json = try await getJSON(
+            path: "feedback/user/\(encoded)/get-feedback",
+            queryItems: [
+                URLQueryItem(name: "score", value: "1"),
+                URLQueryItem(name: "count", value: "\(clamped)"),
+                URLQueryItem(name: "metadata", value: "true")
+            ],
+            token: token
+        ) else {
+            return ([], 0)
+        }
+        let rows = json["feedback"] as? [[String: Any]] ?? []
+        let tracks: [ListenBrainzLovedTrack] = rows.prefix(clamped).compactMap { row in
+            let meta = row["track_metadata"] as? [String: Any]
+            let title = (meta?["track_name"] as? String) ?? ""
+            let artist = (meta?["artist_name"] as? String) ?? ""
+            let album = (meta?["release_name"] as? String) ?? ""
+            let mbid = row["recording_mbid"] as? String
+            guard !title.isEmpty || mbid != nil else { return nil }
+            let created = Self.integer(row["created"]).map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            return ListenBrainzLovedTrack(title: title, artist: artist, album: album, recordingMBID: mbid, createdAt: created)
+        }
+        let total = Self.integer(json["total_count"]) ?? tracks.count
+        return (tracks, total)
+    }
+
+    private func encodedUsername(_ username: String) throws -> String {
+        let trimmed = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              !encoded.isEmpty else {
+            throw ListenBrainzError.invalidResponse
+        }
+        return encoded
+    }
+
+    private func getJSON(
+        path: String,
+        queryItems: [URLQueryItem],
+        token: String?,
+        allowNoContent: Bool = false
+    ) async throws -> [String: Any]? {
+        let base = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard var components = URLComponents(string: "\(base)/\(path)") else {
+            throw ListenBrainzError.invalidResponse
+        }
+        if !queryItems.isEmpty {
+            components.queryItems = queryItems
+        }
+        guard let url = components.url else {
+            throw ListenBrainzError.invalidResponse
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Macarok/1.2 (https://github.com/armateurlabs/macarok)", forHTTPHeaderField: "User-Agent")
+        if let token = token?.trimmingCharacters(in: .whitespacesAndNewlines), token.count >= 16 {
+            request.setValue("Token \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await transport(request)
+        if allowNoContent && response.statusCode == 204 {
+            return nil
+        }
+        guard (200...299).contains(response.statusCode) else {
+            throw parseError(statusCode: response.statusCode, data: data, response: response)
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw ListenBrainzError.invalidResponse
+        }
+        return json
+    }
+
+    private static func parseListen(_ entry: [String: Any]) -> ListenBrainzListen? {
+        guard let meta = entry["track_metadata"] as? [String: Any] else { return nil }
+        let title = meta["track_name"] as? String ?? ""
+        let artist = meta["artist_name"] as? String ?? ""
+        let album = meta["release_name"] as? String ?? ""
+        guard !title.isEmpty || !artist.isEmpty else { return nil }
+        let listenedAt = Self.integer(entry["listened_at"]).map { Date(timeIntervalSince1970: TimeInterval($0)) }
+        let playingNow = entry["playing_now"] as? Bool ?? false
+        let mapping = meta["mbid_mapping"] as? [String: Any]
+        let additional = meta["additional_info"] as? [String: Any]
+        let recordingMBID = (mapping?["recording_mbid"] as? String) ?? (additional?["recording_mbid"] as? String)
+        return ListenBrainzListen(
+            title: title,
+            artist: artist,
+            album: album,
+            listenedAt: listenedAt,
+            playingNow: playingNow,
+            recordingMBID: recordingMBID
+        )
+    }
+
+    private static func integer(_ value: Any?) -> Int? {
+        if let int = value as? Int { return int }
+        if let number = value as? NSNumber { return number.intValue }
+        if let string = value as? String { return Int(string) }
+        return nil
     }
 
     private func postListens(body: [String: Any], token: String) async throws {

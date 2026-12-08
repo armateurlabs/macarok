@@ -169,7 +169,7 @@ public final class AILocalMCPBridge: @unchecked Sendable {
             resultPayload = [
                 "protocolVersion": "2024-11-05",
                 "capabilities": ["tools": [:]],
-                "serverInfo": ["name": "Macarok", "version": "1.2.0"]
+                "serverInfo": ["name": "Macarok", "version": "1.2.1"]
             ] as [String: Any]
 
         case "tools/list":

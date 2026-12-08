@@ -164,6 +164,7 @@ public enum LastFMError: LocalizedError, Sendable {
     case api(code: Int, message: String)
     case http(status: Int, retryAfter: TimeInterval?)
     public var isInvalidSession: Bool { if case .api(9, _) = self { true } else { false } }
+    public var isProRequired: Bool { if case .api(33, _) = self { true } else { false } }
     public var isRetryable: Bool {
         switch self {
         case .api(let code, _): [11, 16, 29].contains(code)
@@ -175,13 +176,25 @@ public enum LastFMError: LocalizedError, Sendable {
     public var retryAfter: TimeInterval? { if case .http(_, let value) = self { value } else { nil } }
     public var errorDescription: String? {
         switch self {
-        case .invalidConfiguration: "Enter your 32-character Last.fm API key and shared secret."
-        case .invalidResponse: "Last.fm returned an invalid response. Your pending scrobbles have been retained."
-        case .api(9, _): "Your Last.fm session has expired or been revoked. Connect again to submit pending scrobbles."
-        case .api(14, _): "Approve access in your browser before completing the connection."
-        case .api(15, _): "The authorization token expired. Start the connection again."
-        case .api(let code, _): "Last.fm could not complete the request (API error \(code))."
-        case .http(let status, _): "Last.fm returned HTTP \(status)."
+        case .invalidConfiguration:
+            return "Enter your 32-character Last.fm API key and shared secret."
+        case .invalidResponse:
+            return "Last.fm returned an invalid response. Your pending scrobbles have been retained."
+        case .api(9, _):
+            return "Your Last.fm session has expired or been revoked. Connect again to submit pending scrobbles."
+        case .api(14, _):
+            return "Approve access in your browser before completing the connection."
+        case .api(15, _):
+            return "The authorization token expired. Start the connection again."
+        case .api(33, _):
+            return "Last.fm requires a Last.fm Pro subscription on the account that owns this API key to read profile, chart, or similarity data (API error 33)."
+        case .api(let code, let message):
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty
+                ? "Last.fm could not complete the request (API error \(code))."
+                : "Last.fm: \(trimmed) (API error \(code))."
+        case .http(let status, _):
+            return "Last.fm returned HTTP \(status)."
         }
     }
 }

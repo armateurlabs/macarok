@@ -61,6 +61,8 @@ final class ListenBrainzController {
     }
 
     var isConnected: Bool { credentials?.isValid == true && username != nil }
+    var apiClient: ListenBrainzScrobbleClient { client }
+    var apiToken: String? { credentials?.isValid == true ? credentials?.token : nil }
 
     func start() async {
         guard !started else { return }

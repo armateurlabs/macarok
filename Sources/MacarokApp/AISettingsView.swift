@@ -272,7 +272,7 @@ struct AISettingsView: View {
                         .disabled(!model.settings.ai.navidromeMCPEnabled)
                     Toggle("Search all libraries (Local, Podcasts, Web Radio, Internet Archive)", isOn: $model.settings.ai.searchAllLibrariesEnabled)
                     Toggle("Read Last.fm profile & similar artists (when connected)", isOn: $model.settings.ai.lastFMReadEnabled)
-                    Toggle("Read ListenBrainz listens (when connected)", isOn: $model.settings.ai.listenBrainzReadEnabled)
+                    Toggle("Read ListenBrainz profile, charts & listens (when connected)", isOn: $model.settings.ai.listenBrainzReadEnabled)
                     Toggle("Allow reading song lyrics", isOn: $model.settings.ai.lyricsAccessEnabled)
                 }
 

@@ -196,7 +196,7 @@ public final class AIMCPClient: @unchecked Sendable {
         [
             "protocolVersion": "2024-11-05",
             "capabilities": [:],
-            "clientInfo": ["name": "Macarok", "version": "1.2.0"]
+            "clientInfo": ["name": "Macarok", "version": "1.2.1"]
         ]
     }
 

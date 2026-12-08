@@ -1084,7 +1084,9 @@ final class AIAssistantController {
             }
         }
         if let lb = model.listenBrainz, lb.isConnected, let user = lb.username, !user.isEmpty {
-            connectedServices.append("ListenBrainz connected as '@\(user)' (use `get_listenbrainz_data` to query recent listens)")
+            connectedServices.append("ListenBrainz connected as '@\(user)' (use `get_listenbrainz_data` to query profile, recent listens, playing now, top artists/albums/tracks, loved tracks, listening activity, and similar artists)")
+        } else {
+            connectedServices.append("ListenBrainz public API available (`get_listenbrainz_data` supports `similar_artists` with no account, or public username lookups)")
         }
         if !connectedServices.isEmpty {
             lines.append("Connected scrobbling & stats services: " + connectedServices.joined(separator: "; ") + ".")

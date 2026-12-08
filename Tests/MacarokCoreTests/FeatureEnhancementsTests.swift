@@ -161,6 +161,81 @@ final class FeatureEnhancementsTests: XCTestCase {
         XCTAssertEqual(box.requests[0].value(forHTTPHeaderField: "Authorization"), "Token \(token)")
     }
 
+    func testListenBrainzReadEndpointsChartsActivityLovedAndNoContent() async throws {
+        XCTAssertEqual(ListenBrainzStatsRange(flexible: "overall"), .allTime)
+        XCTAssertEqual(ListenBrainzStatsRange(flexible: "7day"), .week)
+        XCTAssertEqual(ListenBrainzStatsRange(flexible: "1month"), .month)
+        XCTAssertEqual(ListenBrainzStatsRange(flexible: "3month"), .quarter)
+        XCTAssertEqual(ListenBrainzStatsRange(flexible: "6month"), .halfYearly)
+        XCTAssertEqual(ListenBrainzStatsRange(flexible: "12month"), .year)
+        XCTAssertEqual(ListenBrainzStatsRange(flexible: "this_month"), .thisMonth)
+
+        let client = ListenBrainzScrobbleClient(transport: { request in
+            let url = request.url!
+            let path = url.path
+            let query = url.query ?? ""
+            let response: (Int, String)
+            if path.hasSuffix("/listen-count") {
+                response = (200, #"{"payload":{"count":4210}}"#)
+            } else if path.hasSuffix("/playing-now") {
+                response = (200, #"{"payload":{"playing_now":true,"listens":[{"playing_now":true,"track_metadata":{"artist_name":"Air","track_name":"La Femme d'Argent","release_name":"Moon Safari"}}]}}"#)
+            } else if path.hasSuffix("/listens") {
+                response = (200, #"{"payload":{"listens":[{"listened_at":1700000000,"track_metadata":{"artist_name":"Daft Punk","track_name":"Veridis Quo","release_name":"Discovery","mbid_mapping":{"recording_mbid":"rec-1"}}}]}}"#)
+            } else if path.hasSuffix("/artists") && query.contains("range=this_week") {
+                response = (204, "")
+            } else if path.hasSuffix("/artists") {
+                response = (200, #"{"payload":{"artists":[{"artist_name":"Wax Tailor","listen_count":429,"artist_mbid":"art-1"}],"total_artist_count":120}}"#)
+            } else if path.hasSuffix("/releases") {
+                response = (200, #"{"payload":{"releases":[{"release_name":"Mezzanine","artist_name":"Massive Attack","listen_count":155,"release_mbid":"rel-1"}],"total_release_count":85}}"#)
+            } else if path.hasSuffix("/recordings") {
+                response = (200, #"{"payload":{"recordings":[{"track_name":"Teardrop","artist_name":"Massive Attack","release_name":"Mezzanine","listen_count":64,"recording_mbid":"rec-2"}],"total_recording_count":400}}"#)
+            } else if path.hasSuffix("/listening-activity") {
+                response = (200, #"{"payload":{"listening_activity":[{"from_ts":1704067200,"to_ts":1735689599,"listen_count":312,"time_range":"2024"}]}}"#)
+            } else if path.hasSuffix("/get-feedback") {
+                response = (200, #"{"total_count":9,"feedback":[{"created":1741972335,"recording_mbid":"rec-3","score":1,"track_metadata":{"artist_name":"Portishead","track_name":"Roads","release_name":"Dummy"}}]}"#)
+            } else {
+                response = (404, #"{"error":"not found"}"#)
+            }
+            return (Data(response.1.utf8), HTTPURLResponse(url: url, statusCode: response.0, httpVersion: nil, headerFields: nil)!)
+        })
+
+        let count = try await client.listenCount(username: "arthur")
+        XCTAssertEqual(count, 4210)
+
+        let nowPlaying = try await client.playingNow(username: "arthur")
+        XCTAssertEqual(nowPlaying?.artist, "Air")
+        XCTAssertEqual(nowPlaying?.playingNow, true)
+
+        let recent = try await client.recentListens(username: "arthur", limit: 10)
+        XCTAssertEqual(recent.count, 1)
+        XCTAssertEqual(recent[0].title, "Veridis Quo")
+        XCTAssertEqual(recent[0].recordingMBID, "rec-1")
+
+        let artists = try await client.topArtists(username: "arthur", range: .allTime, limit: 10)
+        XCTAssertFalse(artists.statsUnavailable)
+        XCTAssertEqual(artists.totalCount, 120)
+        XCTAssertEqual(artists.items.first, ListenBrainzTopArtist(name: "Wax Tailor", listenCount: 429, mbid: "art-1"))
+
+        let unavailable = try await client.topArtists(username: "arthur", range: .thisWeek, limit: 10)
+        XCTAssertTrue(unavailable.statsUnavailable)
+        XCTAssertTrue(unavailable.items.isEmpty)
+
+        let releases = try await client.topReleases(username: "arthur", range: .allTime, limit: 10)
+        XCTAssertEqual(releases.items.first, ListenBrainzTopRelease(name: "Mezzanine", artist: "Massive Attack", listenCount: 155, mbid: "rel-1"))
+
+        let recordings = try await client.topRecordings(username: "arthur", range: .year, limit: 10)
+        XCTAssertEqual(recordings.items.first, ListenBrainzTopRecording(title: "Teardrop", artist: "Massive Attack", album: "Mezzanine", listenCount: 64, recordingMBID: "rec-2"))
+
+        let activity = try await client.listeningActivity(username: "arthur", range: .allTime)
+        XCTAssertEqual(activity.totalCount, 312)
+        XCTAssertEqual(activity.items.first?.timeRange, "2024")
+
+        let loved = try await client.lovedTracks(username: "arthur", limit: 10)
+        XCTAssertEqual(loved.totalCount, 9)
+        XCTAssertEqual(loved.tracks.first?.title, "Roads")
+        XCTAssertEqual(loved.tracks.first?.artist, "Portishead")
+    }
+
     func testOpenSubsonicPlaylistsAndStarsAndRatingsRequests() async throws {
         let recorded = URLRecorder()
         let configuration = URLSessionConfiguration.ephemeral
