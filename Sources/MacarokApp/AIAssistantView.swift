@@ -14,6 +14,7 @@ struct AIAssistantView: View {
     @State private var settledScrollTask: Task<Void, Never>?
     @FocusState private var searchFocused: Bool
     @FocusState private var composerFocused: Bool
+    @Environment(\.controlActiveState) private var controlActiveState
 
     private var ai: AIAssistantController { model.aiAssistant }
 
@@ -29,10 +30,15 @@ struct AIAssistantView: View {
         .background(Color(nsColor: .textBackgroundColor))
         .onAppear {
             ai.activateIfNeeded(configuration: model.settings.ai, model: model)
+            ai.assistantPageDidAppear()
             if ai.discoveredModelsProvider != model.settings.ai.provider,
                ai.hasAPIKey(for: model.settings.ai.provider) {
                 ai.discoverModels(model: model)
             }
+        }
+        .onDisappear { ai.assistantPageDidDisappear() }
+        .onChange(of: controlActiveState, initial: true) { _, state in
+            ai.setAssistantWindowActive(state != .inactive)
         }
         .alert("Rename Conversation", isPresented: Binding(get: { renamingThread != nil }, set: { if !$0 { renamingThread = nil } })) {
             TextField("Title", text: $renameDraft)
@@ -96,9 +102,15 @@ struct AIAssistantView: View {
                 List(selection: Binding(get: { ai.selectedThreadID }, set: { ai.selectThread($0) })) {
                     ForEach(ai.filteredThreads) { thread in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(thread.title)
-                                .font(.system(size: 12.5, weight: ai.selectedThreadID == thread.id ? .semibold : .regular))
-                                .lineLimit(1)
+                            HStack(spacing: 5) {
+                                Text(thread.title)
+                                    .font(.system(size: 12.5, weight: ai.selectedThreadID == thread.id || thread.unread != nil ? .semibold : .regular))
+                                    .lineLimit(1)
+                                if let unread = thread.unread {
+                                    Spacer(minLength: 0)
+                                    AIUnreadDot(state: unread, diameter: 7)
+                                }
+                            }
                             HStack(spacing: 4) {
                                 Text(thread.provider.shortTitle)
                                 Text("·")

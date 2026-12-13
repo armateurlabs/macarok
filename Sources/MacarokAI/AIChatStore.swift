@@ -15,7 +15,11 @@ public final class AIChatStore: @unchecked Sendable {
         try migrate()
     }
 
+    /// Follows `MACAROK_DATA_DIRECTORY` like the library store, so a test run keeps the real chat history untouched.
     public static func defaultURL() -> URL {
+        if let path = ProcessInfo.processInfo.environment["MACAROK_DATA_DIRECTORY"], !path.isEmpty {
+            return URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("ai-assistant.sqlite")
+        }
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return appSupport.appendingPathComponent("Macarok", isDirectory: true).appendingPathComponent("ai-assistant.sqlite")
@@ -69,13 +73,18 @@ public final class AIChatStore: @unchecked Sendable {
                 t.column("createdAt", .double).notNull()
             }
         }
+        migrator.registerMigration("ai-chats-v3-unread") { db in
+            try db.alter(table: "ai_threads") { t in
+                t.add(column: "unreadState", .text)
+            }
+        }
         try migrator.migrate(dbQueue)
     }
 
     public func threads() throws -> [AIChatThread] {
         try dbQueue.read { db in
             let rows = try Row.fetchAll(db, sql: """
-                SELECT id, title, provider, model, createdAt, updatedAt, totalInputTokens, totalOutputTokens
+                SELECT id, title, provider, model, createdAt, updatedAt, totalInputTokens, totalOutputTokens, unreadState
                 FROM ai_threads
                 ORDER BY updatedAt DESC
                 """)
@@ -88,7 +97,8 @@ public final class AIChatStore: @unchecked Sendable {
                     createdAt: Date(timeIntervalSince1970: row["createdAt"]),
                     updatedAt: Date(timeIntervalSince1970: row["updatedAt"]),
                     totalInputTokens: row["totalInputTokens"],
-                    totalOutputTokens: row["totalOutputTokens"]
+                    totalOutputTokens: row["totalOutputTokens"],
+                    unread: (row["unreadState"] as String?).flatMap(AIThreadUnreadState.init(rawValue:))
                 )
             }
         }
@@ -97,15 +107,16 @@ public final class AIChatStore: @unchecked Sendable {
     public func saveThread(_ thread: AIChatThread) throws {
         try dbQueue.write { db in
             try db.execute(sql: """
-                INSERT INTO ai_threads (id, title, provider, model, createdAt, updatedAt, totalInputTokens, totalOutputTokens)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO ai_threads (id, title, provider, model, createdAt, updatedAt, totalInputTokens, totalOutputTokens, unreadState)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     provider = excluded.provider,
                     model = excluded.model,
                     updatedAt = excluded.updatedAt,
                     totalInputTokens = excluded.totalInputTokens,
-                    totalOutputTokens = excluded.totalOutputTokens
+                    totalOutputTokens = excluded.totalOutputTokens,
+                    unreadState = excluded.unreadState
                 """, arguments: [
                     thread.id,
                     thread.title,
@@ -114,8 +125,15 @@ public final class AIChatStore: @unchecked Sendable {
                     thread.createdAt.timeIntervalSince1970,
                     thread.updatedAt.timeIntervalSince1970,
                     thread.totalInputTokens,
-                    thread.totalOutputTokens
+                    thread.totalOutputTokens,
+                    thread.unread?.rawValue
                 ])
+        }
+    }
+
+    public func setUnread(_ state: AIThreadUnreadState?, forThreadID id: String) throws {
+        try dbQueue.write { db in
+            try db.execute(sql: "UPDATE ai_threads SET unreadState = ? WHERE id = ?", arguments: [state?.rawValue, id])
         }
     }
 

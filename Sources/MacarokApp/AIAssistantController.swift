@@ -24,6 +24,11 @@ final class AIAssistantController {
     private(set) var routines: [AIRoutine] = []
     private(set) var runningRoutineID: String?
 
+    /// True while the assistant page is on screen in the key window: replies landing in the selected thread count as read.
+    private(set) var isAssistantVisible = false
+    private var isAssistantPageShown = false
+    private var isAssistantWindowActive = true
+
     private(set) var discoveredModels: [AIDiscoveredModel] = []
     private(set) var discoveredModelsProvider: AIProviderKind?
     private(set) var isDiscoveringModels = false
@@ -63,6 +68,52 @@ final class AIAssistantController {
     var selectedThread: AIChatThread? {
         guard let selectedThreadID else { return nil }
         return threads.first { $0.id == selectedThreadID }
+    }
+
+    /// Drives the toolbar badge: `.failed` wins over `.reply` so a failed routine is never hidden behind an ordinary reply.
+    var unreadState: AIThreadUnreadState? {
+        if threads.contains(where: { $0.unread == .failed }) { return .failed }
+        return threads.contains(where: { $0.unread != nil }) ? .reply : nil
+    }
+
+    // MARK: - Unread replies
+
+    /// Opening the page jumps to the most recent unread thread, unless the selected one is unread or a reply is streaming.
+    func assistantPageDidAppear() {
+        isAssistantPageShown = true
+        if !isStreaming, selectedThread?.unread == nil,
+           let unread = threads.first(where: { $0.unread != nil }) {
+            selectThread(unread.id)
+        }
+        updateAssistantVisibility()
+    }
+
+    func assistantPageDidDisappear() {
+        isAssistantPageShown = false
+        updateAssistantVisibility()
+    }
+
+    func setAssistantWindowActive(_ active: Bool) {
+        isAssistantWindowActive = active
+        updateAssistantVisibility()
+    }
+
+    private func updateAssistantVisibility() {
+        isAssistantVisible = isAssistantPageShown && isAssistantWindowActive
+        if isAssistantVisible, let selectedThreadID {
+            setUnread(nil, forThreadID: selectedThreadID)
+        }
+    }
+
+    func noteNewReply(threadID: String, failed: Bool) {
+        let seen = isAssistantVisible && selectedThreadID == threadID
+        setUnread(seen ? nil : (failed ? .failed : .reply), forThreadID: threadID)
+    }
+
+    private func setUnread(_ state: AIThreadUnreadState?, forThreadID id: String) {
+        guard let index = threads.firstIndex(where: { $0.id == id }), threads[index].unread != state else { return }
+        threads[index].unread = state
+        try? chatStore?.setUnread(state, forThreadID: id)
     }
 
     // MARK: - Lifecycle (lazy initialization, zero cost when disabled)
@@ -184,6 +235,9 @@ final class AIAssistantController {
         guard let id, let chatStore else {
             messages = []
             return
+        }
+        if isAssistantVisible {
+            setUnread(nil, forThreadID: id)
         }
         do {
             messages = try chatStore.messages(forThreadID: id)
@@ -548,6 +602,7 @@ final class AIAssistantController {
             } catch {
                 errorMessage = error.localizedDescription
                 finalizePartialResponseIfNeeded()
+                noteNewReply(threadID: threadID, failed: true)
             }
             isStreaming = false
             streamTask = nil
@@ -639,11 +694,11 @@ final class AIAssistantController {
             streamingText = ""; streamingThinking = ""; streamingToolCalls = []; streamingActionCards = []; streamingProposals = []
             return
         }
-        _ = commitAssistantMessage(threadID: threadID, inputTokens: 0, outputTokens: 0)
+        _ = commitAssistantMessage(threadID: threadID, inputTokens: 0, outputTokens: 0, marksUnread: false)
     }
 
     @discardableResult
-    private func commitAssistantMessage(threadID: String, inputTokens: Int, outputTokens: Int) -> AIChatMessage? {
+    private func commitAssistantMessage(threadID: String, inputTokens: Int, outputTokens: Int, marksUnread: Bool = true) -> AIChatMessage? {
         guard !streamingText.isEmpty || !streamingThinking.isEmpty || !streamingToolCalls.isEmpty || !streamingProposals.isEmpty else { return nil }
         let assistant = AIChatMessage(
             threadID: threadID,
@@ -664,6 +719,9 @@ final class AIAssistantController {
             thread.totalOutputTokens += outputTokens
             try? chatStore?.saveThread(thread)
             reloadThreads()
+        }
+        if marksUnread {
+            noteNewReply(threadID: threadID, failed: false)
         }
         streamingText = ""
         streamingThinking = ""
@@ -1035,6 +1093,9 @@ final class AIAssistantController {
             thread.totalOutputTokens += totalOut
             try? chatStore?.saveThread(thread)
             reloadThreads()
+        }
+        if statusLabel != "stopped" {
+            noteNewReply(threadID: threadID, failed: statusLabel == "error")
         }
 
         var updatedRoutine = routine

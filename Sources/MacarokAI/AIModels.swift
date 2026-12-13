@@ -669,6 +669,12 @@ public struct AIChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+/// Why a conversation is waiting to be read: a new reply, or a background routine that failed.
+public enum AIThreadUnreadState: String, Codable, Hashable, Sendable {
+    case reply
+    case failed
+}
+
 public struct AIChatThread: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var title: String
@@ -678,6 +684,7 @@ public struct AIChatThread: Codable, Hashable, Identifiable, Sendable {
     public var updatedAt: Date
     public var totalInputTokens: Int
     public var totalOutputTokens: Int
+    public var unread: AIThreadUnreadState?
 
     public init(id: String = UUID().uuidString,
                 title: String = "New Conversation",
@@ -686,7 +693,8 @@ public struct AIChatThread: Codable, Hashable, Identifiable, Sendable {
                 createdAt: Date = Date(),
                 updatedAt: Date = Date(),
                 totalInputTokens: Int = 0,
-                totalOutputTokens: Int = 0) {
+                totalOutputTokens: Int = 0,
+                unread: AIThreadUnreadState? = nil) {
         self.id = id
         self.title = title
         self.provider = provider
@@ -695,6 +703,7 @@ public struct AIChatThread: Codable, Hashable, Identifiable, Sendable {
         self.updatedAt = updatedAt
         self.totalInputTokens = totalInputTokens
         self.totalOutputTokens = totalOutputTokens
+        self.unread = unread
     }
 }
 

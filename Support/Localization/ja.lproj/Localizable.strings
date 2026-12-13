@@ -4,6 +4,7 @@
 "30 Minutes" = "30 分";
 "45 Minutes" = "45 分";
 "60 Minutes" = "60 分";
+"A routine failed" = "ルーティンが失敗しました";
 "AI" = "AI";
 "AI Assistant" = "AI アシスタント";
 "About" = "このアプリについて";
@@ -237,6 +238,7 @@
 "Translate" = "翻訳";
 "Translated Only" = "訳文のみ";
 "Unmute" = "ミュート解除";
+"Unread reply" = "未読の返信";
 "Updates" = "アップデート";
 "View" = "表示";
 "Visualizations" = "ビジュアライザ";

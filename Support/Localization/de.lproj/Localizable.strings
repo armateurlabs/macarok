@@ -4,6 +4,7 @@
 "30 Minutes" = "30 Minuten";
 "45 Minutes" = "45 Minuten";
 "60 Minutes" = "60 Minuten";
+"A routine failed" = "Eine Routine ist fehlgeschlagen";
 "AI" = "KI";
 "AI Assistant" = "KI-Assistent";
 "About" = "Über";
@@ -237,6 +238,7 @@
 "Translate" = "Übersetzen";
 "Translated Only" = "Nur Übersetzung";
 "Unmute" = "Ton einschalten";
+"Unread reply" = "Ungelesene Antwort";
 "Updates" = "Updates";
 "View" = "Darstellung";
 "Visualizations" = "Visualisierungen";

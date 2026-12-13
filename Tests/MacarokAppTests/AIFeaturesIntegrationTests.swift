@@ -252,4 +252,54 @@ final class AIFeaturesIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(parsedFallback.lines, ["Ligne A", "", "Ligne B"])
     }
+
+    func testUnreadRepliesFollowAssistantVisibilityAndSelection() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("AIUnread-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("ai-assistant.sqlite")
+        let seed = try AIChatStore(url: url)
+        let older = AIChatThread(title: "Routine: Digest", updatedAt: Date(timeIntervalSinceNow: -60))
+        let newer = AIChatThread(title: "Jazz mix")
+        try seed.saveThread(older)
+        try seed.saveThread(newer)
+
+        var config = AIConfiguration()
+        config.enabled = true
+        let ai = AIAssistantController(storeURL: url)
+        ai.activateIfNeeded(configuration: config)
+        XCTAssertEqual(ai.selectedThreadID, newer.id)
+        XCTAssertNil(ai.unreadState)
+
+        // Page hidden: every reply is unread, and a failure outranks a reply.
+        ai.noteNewReply(threadID: older.id, failed: false)
+        XCTAssertEqual(ai.unreadState, .reply)
+        ai.noteNewReply(threadID: newer.id, failed: true)
+        XCTAssertEqual(ai.unreadState, .failed)
+        XCTAssertEqual(try AIChatStore(url: url).threads().first { $0.id == newer.id }?.unread, .failed)
+
+        // Opening the page keeps the unread selected thread and marks it read.
+        ai.assistantPageDidAppear()
+        XCTAssertEqual(ai.selectedThreadID, newer.id)
+        XCTAssertEqual(ai.unreadState, .reply)
+
+        // A reply in the visible thread is read at once; the older thread stays unread.
+        ai.noteNewReply(threadID: newer.id, failed: false)
+        XCTAssertEqual(ai.unreadState, .reply)
+
+        // Inactive window: replies stay unread until the window is active again.
+        ai.selectThread(older.id)
+        XCTAssertNil(ai.unreadState)
+        ai.setAssistantWindowActive(false)
+        ai.noteNewReply(threadID: older.id, failed: false)
+        XCTAssertEqual(ai.unreadState, .reply)
+        ai.setAssistantWindowActive(true)
+        XCTAssertNil(ai.unreadState)
+
+        // Reopening the page jumps to the unread thread when the selected one is read.
+        ai.assistantPageDidDisappear()
+        ai.noteNewReply(threadID: newer.id, failed: false)
+        ai.assistantPageDidAppear()
+        XCTAssertEqual(ai.selectedThreadID, newer.id)
+        XCTAssertNil(ai.unreadState)
+    }
 }

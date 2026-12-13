@@ -4,6 +4,7 @@
 "30 Minutes" = "30 分钟";
 "45 Minutes" = "45 分钟";
 "60 Minutes" = "60 分钟";
+"A routine failed" = "一个例行任务失败了";
 "AI" = "AI";
 "AI Assistant" = "AI 助手";
 "About" = "关于";
@@ -237,6 +238,7 @@
 "Translate" = "翻译";
 "Translated Only" = "仅译文";
 "Unmute" = "取消静音";
+"Unread reply" = "未读回复";
 "Updates" = "更新";
 "View" = "显示";
 "Visualizations" = "可视化效果";

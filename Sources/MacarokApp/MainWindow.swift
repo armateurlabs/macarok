@@ -190,10 +190,18 @@ struct TransportBar: View {
                         Image(systemName: "sparkles")
                             .foregroundStyle(isAIActive ? Color.accentColor : Color.secondary)
                             .frame(width: 22, height: 22)
+                            .overlay(alignment: .topTrailing) {
+                                if let unread = model.aiAssistant.unreadState {
+                                    AIUnreadDot(state: unread, diameter: 7)
+                                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
+                                        .offset(x: 1, y: -1)
+                                }
+                            }
                     }
                     .buttonStyle(HoverIconButtonStyle(isActive: isAIActive, cornerRadius: 5, horizontalPadding: 3, verticalPadding: 2))
                     .help(aiAssistantTooltip)
                     .accessibilityLabel("AI Assistant")
+                    .accessibilityValue(aiAssistantUnreadDescription ?? "")
                     .accessibilityIdentifier("transportAIAssistantButton")
                 }
                 Button {
@@ -229,10 +237,22 @@ struct TransportBar: View {
     }
 
     private var aiAssistantTooltip: String {
+        let base: String
         if let shortcut = model.aiAssistantShortcutDisplay {
-            return model.centerPage == .ai ? "Hide AI Assistant (\(shortcut))" : "Show AI Assistant (\(shortcut))"
+            base = model.centerPage == .ai ? "Hide AI Assistant (\(shortcut))" : "Show AI Assistant (\(shortcut))"
+        } else {
+            base = model.centerPage == .ai ? "Hide AI Assistant" : "Show AI Assistant"
         }
-        return model.centerPage == .ai ? "Hide AI Assistant" : "Show AI Assistant"
+        guard let unread = aiAssistantUnreadDescription else { return base }
+        return "\(base) — \(unread)"
+    }
+
+    private var aiAssistantUnreadDescription: String? {
+        switch model.aiAssistant.unreadState {
+        case .failed: return L10n.tr("A routine failed")
+        case .reply: return L10n.tr("Unread reply")
+        case nil: return nil
+        }
     }
 
     private var audioControlsHighlighted: Bool {

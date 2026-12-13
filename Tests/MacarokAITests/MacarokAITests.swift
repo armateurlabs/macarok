@@ -3,6 +3,28 @@ import XCTest
 @testable import MacarokAI
 
 final class MacarokAITests: XCTestCase {
+    func testChatStorePersistsThreadUnreadState() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("MacarokAI-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("ai-assistant.sqlite")
+        let store = try AIChatStore(url: url)
+
+        let thread = AIChatThread(title: "Routine: Weekly Digest")
+        try store.saveThread(thread)
+        XCTAssertNil(try store.threads().first?.unread)
+
+        try store.setUnread(.failed, forThreadID: thread.id)
+        XCTAssertEqual(try AIChatStore(url: url).threads().first?.unread, .failed)
+
+        var updated = try store.threads()[0]
+        updated.unread = .reply
+        try store.saveThread(updated)
+        XCTAssertEqual(try store.threads().first?.unread, .reply)
+
+        try store.setUnread(nil, forThreadID: thread.id)
+        XCTAssertNil(try store.threads().first?.unread)
+    }
+
     func testChatStorePersistsThreadsMessagesToolCallsAndCascadesDelete() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("MacarokAI-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
