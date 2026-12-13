@@ -45,6 +45,7 @@ final class PlaybackDiagnosticsController {
     @ObservationIgnored private var occurrenceID: UUID?
     @ObservationIgnored private var lastPhase: PlaybackWatchdog.Phase?
     @ObservationIgnored private var lastUnderruns = 0
+    @ObservationIgnored private var lastLostAudioBuffers: UInt64 = 0
     @ObservationIgnored private var lastInstallationCount = 0
     @ObservationIgnored private var reportedMissingSignal = false
     @ObservationIgnored private var windowController: NSWindowController?
@@ -67,12 +68,12 @@ final class PlaybackDiagnosticsController {
             bufferedBytes: stream?.bufferedBytes, bufferCapacityBytes: stream?.capacityBytes,
             underrunCount: stream?.underrunCount, readerWaitSeconds: stream?.readerWaitDuration,
             installationCount: engine.installationCount, installationSeconds: engine.lastInstallationSeconds,
-            transitionSeconds: engine.lastTransitionSeconds)
+            transitionSeconds: engine.lastTransitionSeconds, lostAudioBuffers: health?.lostAudioBuffers)
         let next = Snapshot(phase: sample.phase, media: media, hasProgressSignal: sample.hasProgressSignal,
                             isSuspended: sample.isSuspended, metrics: metrics, isSeekable: isSeekable, transport: transport)
         if snapshot != next { snapshot = next }
         if occurrenceID != sample.occurrenceID {
-            occurrenceID = sample.occurrenceID; lastPhase = nil; lastUnderruns = 0; reportedMissingSignal = false
+            occurrenceID = sample.occurrenceID; lastPhase = nil; lastUnderruns = 0; lastLostAudioBuffers = 0; reportedMissingSignal = false
             if sample.occurrenceID != nil { record(.occurrenceStarted, occurrenceID: sample.occurrenceID, phase: sample.phase, media: media, metrics: metrics) }
         }
         if lastPhase != sample.phase {
@@ -88,6 +89,13 @@ final class PlaybackDiagnosticsController {
         if let waits = stream?.underrunCount {
             if waits > lastUnderruns { record(.underrun, occurrenceID: sample.occurrenceID, phase: sample.phase, media: media, metrics: metrics) }
             lastUnderruns = waits
+        }
+        if let lost = health?.lostAudioBuffers {
+            if lost > lastLostAudioBuffers {
+                record(.audioBuffersLost, occurrenceID: sample.occurrenceID, phase: sample.phase, media: media, metrics: metrics)
+                PlaybackSignposts.audioBuffersLost(total: lost, new: lost - lastLostAudioBuffers)
+            }
+            lastLostAudioBuffers = lost
         }
         if sample.phase == .playing, !sample.hasProgressSignal, !reportedMissingSignal {
             reportedMissingSignal = true
@@ -176,6 +184,7 @@ struct PlaybackDiagnosticsView: View {
                     GridRow { field("Position", seconds(snapshot.metrics.position)); field("Duration", seconds(snapshot.metrics.duration)) }
                     GridRow { field("Played audio buffers", number(snapshot.metrics.playedAudioBuffers)); field("Decoded audio", number(snapshot.metrics.decodedAudio)) }
                     GridRow { field("VLC bytes read", number(snapshot.metrics.readBytes)); field("Stream buffer", buffer(snapshot.metrics)) }
+                    GridRow { field("Lost audio buffers", number(snapshot.metrics.lostAudioBuffers)) }
                     GridRow { field("Reader waits", snapshot.metrics.underrunCount.map(String.init) ?? "—"); field("Reader wait time", seconds(snapshot.metrics.readerWaitSeconds)) }
                     GridRow { field("Player installations", snapshot.metrics.installationCount.map(String.init) ?? "—"); field("Last installation", seconds(snapshot.metrics.installationSeconds)) }
                     GridRow { field("Last transition", seconds(snapshot.metrics.transitionSeconds)); field("Progress monitor", snapshot.isSuspended ? "Suspended" : snapshot.hasProgressSignal ? "Available" : "Unavailable") }

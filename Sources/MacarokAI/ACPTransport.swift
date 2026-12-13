@@ -66,7 +66,8 @@ public final class ACPTransport: AIAgentTransport, @unchecked Sendable {
 
     public func stream(_ request: AIRequest) -> AsyncThrowingStream<AIStreamEvent, Error> {
         AsyncThrowingStream { continuation in
-            let task = Task.detached(priority: .userInitiated) { [commandLine, mcpServers, permissionMode, workingDirectory] in
+            // Agent processes stay below playback and the UI: they are network-bound and a slower turn is acceptable.
+            let task = Task.detached(priority: .utility) { [commandLine, mcpServers, permissionMode, workingDirectory] in
                 let parts = Self.parseCommandLine(commandLine)
                 guard let binary = parts.first, !binary.isEmpty else {
                     continuation.finish(throwing: AITransportError.notConfigured("ACP command is empty. Configure it in Settings › AI (e.g. `claude --acp`)."))
@@ -83,6 +84,7 @@ public final class ACPTransport: AIAgentTransport, @unchecked Sendable {
                 process.executableURL = URL(fileURLWithPath: resolved)
                 process.arguments = Array(parts.dropFirst())
                 process.currentDirectoryURL = URL(fileURLWithPath: workingDirectory)
+                process.qualityOfService = .utility
 
                 var env = ProcessInfo.processInfo.environment
                 env["PATH"] = ShellPathResolver.resolvedPATH(environment: env)

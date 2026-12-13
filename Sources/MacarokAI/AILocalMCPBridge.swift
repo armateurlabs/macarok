@@ -9,7 +9,7 @@ public final class AILocalMCPBridge: @unchecked Sendable {
     private let tools: [AIToolDefinition]
     private let executor: ToolExecutor
     private let bearerToken: String
-    private let queue = DispatchQueue(label: "com.armateurlabs.Macarok.localMCPBridge", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.armateurlabs.Macarok.localMCPBridge", qos: .utility)
     private var listener: NWListener?
     private var portValue: UInt16 = 0
 

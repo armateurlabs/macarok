@@ -5,13 +5,13 @@ import SwiftUI
 import WebKit
 
 /// Hosts the offline bundled MilkDrop / Butterchurn WebGL2 engine inside a zero-chrome WKWebView
-/// and feeds real-time stereo PCM frames from `AudioTapAnalyzer`.
+/// and feeds real-time stereo PCM frames from `AudioTapAnalyzer`. Frames go from the controller's
+/// tick straight to the coordinator: SwiftUI never re-renders this view for audio data.
 struct MilkDropWebView: NSViewRepresentable {
     let presetName: String
     let loadRequestID: Int
     let blendSeconds: Double
-    let sensitivity: Double
-    let frame: AudioVisualizationFrame
+    let controller: VisualizerController
     let songTitleSplash: (id: Int, text: String)?
     let onReady: ([String]) -> Void
     let onError: (String) -> Void
@@ -29,6 +29,8 @@ struct MilkDropWebView: NSViewRepresentable {
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         context.coordinator.webView = webView
+        context.coordinator.controller = controller
+        controller.addFrameReceiver(context.coordinator)
 
         if let dir = VisualizerController.visualizerResourcesDirectory() {
             let hostURL = dir.appendingPathComponent("host.html")
@@ -51,28 +53,24 @@ struct MilkDropWebView: NSViewRepresentable {
             coord.flushPendingPreset()
         }
 
-        if abs(coord.lastSensitivity - sensitivity) > 0.01 {
-            coord.lastSensitivity = sensitivity
-            coord.sendSensitivity(sensitivity)
-        }
 
         if let splash = songTitleSplash, coord.lastSplashID != splash.id {
             coord.lastSplashID = splash.id
             coord.sendSongTitle(splash.text)
         }
-
-        coord.sendAudioFrameIfReady(frame)
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        coordinator.stopReceivingFrames()
         nsView.evaluateJavaScript("window.macarokVisualizer && window.macarokVisualizer.setRunning(false);", completionHandler: nil)
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "macarokVisualizer")
         coordinator.webView = nil
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, VisualizerFrameReceiver {
         weak var webView: WKWebView?
+        weak var controller: VisualizerController?
         var onReady: ([String]) -> Void
         var onError: (String) -> Void
 
@@ -80,9 +78,9 @@ struct MilkDropWebView: NSViewRepresentable {
         var lastLoadedPreset: String?
         var lastLoadRequestID = -1
         var pendingPreset: (name: String, blend: Double)?
-        var lastSensitivity: Double = -1
         var lastSplashID: Int = -1
         private var jsCallInFlight = false
+        private var sentFramesPerSecond: Double = 0
 
         init(onReady: @escaping ([String]) -> Void, onError: @escaping (String) -> Void) {
             self.onReady = onReady
@@ -98,7 +96,7 @@ struct MilkDropWebView: NSViewRepresentable {
                 let presets = body["presets"] as? [String] ?? []
                 onReady(presets)
                 flushPendingPreset()
-                if lastSensitivity > 0 { sendSensitivity(lastSensitivity) }
+                sentFramesPerSecond = 0
             case "error":
                 let msg = body["message"] as? String ?? "Unknown WebGL2 error"
                 onError(msg)
@@ -119,28 +117,47 @@ struct MilkDropWebView: NSViewRepresentable {
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
 
-        func sendSensitivity(_ value: Double) {
-            guard isReady, let webView else { return }
-            let js = "window.macarokVisualizer && window.macarokVisualizer.setSensitivity(\(String(format: "%.2f", value)));"
-            webView.evaluateJavaScript(js, completionHandler: nil)
-        }
-
         func sendSongTitle(_ text: String) {
             guard isReady, let webView, let titleJSON = Self.jsonString(text) else { return }
             let js = "window.macarokVisualizer && window.macarokVisualizer.launchSongTitle(\(titleJSON));"
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
 
+        func receive(_ frame: AudioVisualizationFrame, framesPerSecond: Double) {
+            if framesPerSecond != sentFramesPerSecond { sendFrameRate(framesPerSecond) }
+            sendAudioFrameIfReady(frame)
+        }
+
+        func stopReceivingFrames() { controller?.removeFrameReceiver(self) }
+
+        /// Butterchurn follows the visualizer's rate and renders fewer pixels when it has to yield.
+        private func sendFrameRate(_ value: Double) {
+            guard isReady, let webView else { return }
+            sentFramesPerSecond = value
+            let scale = value >= 60 ? 1.0 : (value >= 30 ? 0.8 : 0.6)
+            let js = "window.macarokVisualizer && window.macarokVisualizer.setPerformance(\(Int(value)), \(String(format: "%.2f", scale)));"
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+
         func sendAudioFrameIfReady(_ frame: AudioVisualizationFrame) {
-            guard isReady, !jsCallInFlight, let webView else { return }
-            let encoded = frame.encodedStereoBase64()
+            guard isReady, let webView else { return }
+            // WebContent has not consumed the previous frame yet: skip rather than queue.
+            guard !jsCallInFlight else { VisualizerSignposts.signposter.emitEvent("MilkDrop Frame Skipped"); return }
             jsCallInFlight = true
-            let js = "window.macarokVisualizer && window.macarokVisualizer.setAudioFrame('\(encoded.left)','\(encoded.right)');"
+            let js = Self.audioFrameScript(for: frame)
+            // From send to WebContent's acknowledgement: the bridge latency seen by Butterchurn.
+            let signpost = VisualizerSignposts.signposter.beginInterval("MilkDrop Frame")
             webView.evaluateJavaScript(js) { [weak self] _, _ in
+                VisualizerSignposts.signposter.endInterval("MilkDrop Frame", signpost)
                 Task { @MainActor [weak self] in
                     self?.jsCallInFlight = false
                 }
             }
+        }
+
+        static func audioFrameScript(for frame: AudioVisualizationFrame) -> String {
+            let encoded = frame.encodedStereoBase64()
+            return "window.macarokVisualizer && window.macarokVisualizer.setAudioFrame('\(encoded.left)','\(encoded.right)');"
         }
 
         private static func jsonString(_ string: String) -> String? {

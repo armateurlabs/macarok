@@ -24,7 +24,7 @@ extension AppModel {
     func scanServerLibrary(_ requested: [SourceRecord]? = nil, fullScan: Bool = false) {
         let targets = (requested ?? serverScanSources).filter { $0.kind == .openSubsonic }
         guard serverScan == nil, !targets.isEmpty else { return }
-        serverScanTask = Task { [weak self] in
+        serverScanTask = Task(priority: .utility) { [weak self] in
             guard let self else { return }
             defer { self.serverScan = nil; self.serverScanTask = nil }
             var scanned: [SourceRecord] = [], refused: [String] = [], failures: [String] = []

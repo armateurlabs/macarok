@@ -89,12 +89,21 @@ struct VisualizerPreset: Identifiable, Hashable {
     }
 }
 
+/// Receives analysis frames directly from the tick, outside SwiftUI, such as the MilkDrop web view.
+@MainActor
+protocol VisualizerFrameReceiver: AnyObject {
+    func receive(_ frame: AudioVisualizationFrame, framesPerSecond: Double)
+}
+
 @MainActor @Observable
 final class VisualizerController {
     let analyzer = AudioTapAnalyzer()
 
+    /// Read only by the views that draw it: every view reading `frame` or `elapsedTime` redraws at the frame rate.
     private(set) var frame: AudioVisualizationFrame = .silent
     private(set) var tapStatus: AudioTapStatus = .idle
+    /// Changes only when live capture starts or stops, so controls can show it without redrawing per frame.
+    private(set) var isLiveAudio = false
     private(set) var elapsedTime: TimeInterval = 0
     private(set) var milkdropPresetNames: [String] = []
     private(set) var milkdropReady = false
@@ -125,6 +134,19 @@ final class VisualizerController {
     @ObservationIgnored private var songTitleCounter = 0
 
     @ObservationIgnored weak var attachedModel: AppModel?
+    /// Analysis frames produced since launch; read by diagnostics and benchmarks only.
+    @ObservationIgnored private(set) var producedFrameCount = 0
+    @ObservationIgnored private var pacer = VisualizerFramePacer()
+    /// Weak: a pop-out and the main window may each host a MilkDrop view.
+    @ObservationIgnored private let frameReceivers = NSHashTable<AnyObject>.weakObjects()
+    @ObservationIgnored private var publishedSilence = false
+    @ObservationIgnored private var idleTicks = 0
+    @ObservationIgnored private var idleTime: TimeInterval = 0
+    static let idleDivisor = 6
+    /// Benchmarks turn the Core Audio tap off so they never raise the System Audio Recording prompt.
+    @ObservationIgnored var allowsAudioCapture = true
+    /// Whether any window of the app can be seen; nothing is drawn otherwise.
+    @ObservationIgnored var isAppVisible: @MainActor () -> Bool = { NSApp?.occlusionState.contains(.visible) ?? true }
 
     init() {
         self.milkdropPresetNames = Self.loadBundledMilkDropPresetIndex()
@@ -150,6 +172,21 @@ final class VisualizerController {
 
     var allPresets: [VisualizerPreset] {
         nativePresets + milkdropPresets
+    }
+
+    var presetCount: Int { NativeVisualizerStyle.allCases.count + milkdropPresetNames.count }
+
+    /// Frames per second the visualizer currently publishes; lower while playback needs the machine.
+    var framesPerSecond: Double { pacer.framesPerSecond }
+
+    func addFrameReceiver(_ receiver: VisualizerFrameReceiver) { frameReceivers.add(receiver) }
+    func removeFrameReceiver(_ receiver: VisualizerFrameReceiver) { frameReceivers.remove(receiver) }
+
+    private func deliver(_ frame: AudioVisualizationFrame) {
+        guard frameReceivers.count > 0 else { return }
+        for case let receiver as VisualizerFrameReceiver in frameReceivers.allObjects {
+            receiver.receive(frame, framesPerSecond: pacer.framesPerSecond)
+        }
     }
 
     func preset(for id: String) -> VisualizerPreset {
@@ -276,6 +313,7 @@ final class VisualizerController {
     }
 
     func startAudioTap() {
+        guard allowsAudioCapture else { return }
         tapStatus = analyzer.start()
         lastTapRetryUptime = ProcessInfo.processInfo.systemUptime
     }
@@ -288,14 +326,14 @@ final class VisualizerController {
 
     private func startEngine(model: AppModel) {
         lastTickUptime = ProcessInfo.processInfo.systemUptime
-        tapStatus = analyzer.start()
+        if allowsAudioCapture { tapStatus = analyzer.start() }
         lastTapRetryUptime = lastTickUptime
 
         frameTimer?.invalidate()
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.tick()
-            }
+        pacer = VisualizerFramePacer()
+        let timer = Timer(timeInterval: VisualizerFramePacer.tickInterval, repeats: true) { [weak self] _ in
+            // The main run loop fires this timer, so no extra main-actor job is queued per frame.
+            MainActor.assumeIsolated { self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
         frameTimer = timer
@@ -314,6 +352,8 @@ final class VisualizerController {
         if !isPreviewLocked {
             tapStatus = .idle
             frame = .silent
+            if isLiveAudio { isLiveAudio = false }
+            publishedSilence = false
         }
     }
 
@@ -337,14 +377,36 @@ final class VisualizerController {
         autoCycleTimer = timer
     }
 
-    private func tick() {
+    func tick(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard !isPreviewLocked else { return }
         guard let model = attachedModel else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        let dt = min(0.05, max(0, now - lastTickUptime))
+        // Playback first: a buffering stream or a congested main thread lowers the frame rate.
+        let underPressure = model.player.state == .buffering || model.streamingBufferFraction != nil
+        let previousRate = pacer.framesPerSecond
+        let publish = pacer.shouldPublish(at: now, playbackUnderPressure: underPressure)
+        if pacer.framesPerSecond != previousRate {
+            VisualizerSignposts.signposter.emitEvent("Frame Rate", "\(Int(self.pacer.framesPerSecond)) fps, pressure \(underPressure), lateness \(Int(self.pacer.lateness * 1000)) ms")
+        }
+        guard publish else { return }
+        // Nothing to draw while the app is hidden or every window is covered.
+        guard isAppVisible() else { lastTickUptime = now; return }
+        let dt = min(0.1, max(0, now - lastTickUptime))
         lastTickUptime = now
 
         let isPlaying = model.player.state == .playing
+        // Paused visuals keep drifting slowly; once the audio has decayed to silence they are
+        // redrawn at a sixth of the rate (10 fps), since only that drift still changes.
+        if !isPlaying && publishedSilence {
+            idleTicks &+= 1
+            idleTime += dt
+            guard idleTicks % Self.idleDivisor == 0 else { return }
+            elapsedTime += idleTime * 0.15
+            idleTime = 0
+            producedFrameCount += 1
+            deliver(frame)
+            return
+        }
+        idleTicks = 0; idleTime = 0
         if isPlaying {
             elapsedTime += dt
         } else {
@@ -355,7 +417,7 @@ final class VisualizerController {
         if isPlaying {
             let shouldRetry = (!lastWasPlaying && !tapStatus.isLive)
                 || (tapStatus == .waitingForPlayback && (now - lastTapRetryUptime) > 1.5)
-            if shouldRetry {
+            if shouldRetry, allowsAudioCapture {
                 lastTapRetryUptime = now
                 tapStatus = analyzer.start()
             }
@@ -363,10 +425,17 @@ final class VisualizerController {
         lastWasPlaying = isPlaying
 
         let sensitivity = Float(model.settings.visualizer.sensitivity)
-        frame = analyzer.nextFrame(isPlaying: isPlaying, sensitivity: sensitivity, time: elapsedTime)
+        let signpost = VisualizerSignposts.signposter.beginInterval("Frame")
+        defer { VisualizerSignposts.signposter.endInterval("Frame", signpost) }
+        let next = analyzer.nextFrame(isPlaying: isPlaying, sensitivity: sensitivity, time: elapsedTime)
         if tapStatus != analyzer.status {
             tapStatus = analyzer.status
         }
+        if isLiveAudio != next.isLiveAudio { isLiveAudio = next.isLiveAudio }
+        publishedSilence = !isPlaying && next.isSilent
+        producedFrameCount += 1
+        frame = next
+        deliver(next)
 
         handleTrackChangeIfNeeded(model: model, forceOSD: false)
     }

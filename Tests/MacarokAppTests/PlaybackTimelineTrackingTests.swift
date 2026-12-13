@@ -169,6 +169,25 @@ final class PlaybackTimelineTrackingTests: XCTestCase {
         XCTAssertEqual(slider.renderedPosition, 11.4, "A stopped clock stands still.")
     }
 
+    func testDisplayLinkRepaintsOnlyWhenTheThumbMovesHalfAPixel() {
+        let slider = BufferedTimelineSlider.makeSlider()
+        slider.frame = NSRect(x: 0, y: 0, width: 200, height: PlaybackTimelineMetrics.interactionHeight)
+        slider.minValue = 0; slider.maxValue = 149
+        defer { slider.stopPresentationUpdates() }
+        let clock = PlaybackClock(position: 10, uptime: 50, isRunning: true)
+        slider.applyPlaybackPosition(10, clock: clock, generation: UUID(), seekRevision: 0, at: 50)
+        let before = slider.presentationRedraws
+        for frame in 1...120 { // One second of a 120 Hz display.
+            let time = 50 + Double(frame) / 120
+            slider.advancePresentation(to: time)
+            XCTAssertEqual(slider.renderedPosition, 10 + (time - 50), accuracy: 1e-9)
+        }
+        // About 200 pt × 2 px × 2 half-steps over 149 s: five or six repaints a second, not 120.
+        let redraws = slider.presentationRedraws - before
+        XCTAssertGreaterThan(redraws, 2)
+        XCTAssertLessThan(redraws, 12)
+    }
+
     private func accessibleValue(_ slider: TimelineSlider) throws -> Double {
         let element = try XCTUnwrap(slider.accessibilityChildren()?.compactMap { $0 as? NSSliderCell }.first)
         return try XCTUnwrap(element.accessibilityValue() as? NSNumber).doubleValue

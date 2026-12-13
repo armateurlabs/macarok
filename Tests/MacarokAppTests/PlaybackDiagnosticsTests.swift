@@ -35,6 +35,19 @@ final class PlaybackDiagnosticsTests: XCTestCase {
         XCTAssertEqual(controller.events.filter { $0.kind == .phaseChanged }.count, 1)
     }
 
+    func testLostAudioBuffersAreLoggedOncePerIncrease() throws {
+        let controller = PlaybackDiagnosticsController()
+        let engine = VLCPlaybackEngine()
+        for (time, lost) in [(0.0, 0), (1, 0), (2, 3), (3, 3), (4, 5)] as [(Double, UInt64)] {
+            let health = PlaybackHealthSnapshot(position: 20 + time, playedAudioBuffers: 100, decodedAudio: 100,
+                                                readBytes: 1_000, lostAudioBuffers: lost)
+            controller.observe(sample(time, position: 20 + time), engine: engine.diagnostics, stream: nil, health: health)
+        }
+        XCTAssertEqual(controller.events.filter { $0.kind == .audioBuffersLost }.count, 2)
+        XCTAssertEqual(controller.snapshot?.metrics.lostAudioBuffers, 5)
+        XCTAssertTrue(PlaybackEventLog.Kind.audioBuffersLost.isWarning)
+    }
+
     func testClearingDiagnosticsDoesNotPermitAnotherWatchdogRecoveryForTheSameOccurrence() {
         let controller = PlaybackDiagnosticsController()
         let engine = VLCPlaybackEngine()

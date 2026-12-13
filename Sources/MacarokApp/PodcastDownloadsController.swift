@@ -64,7 +64,8 @@ final class PodcastDownloadsController {
         let transport = model.transport(for: source), gate = DownloadProgressGate(), storage = storage
         let receiver = WeakDownloadController(self)
         let preferredExt = Self.preferredFileExtension(for: track)
-        tasks[key] = Task { [weak self] in
+        // Offline copies are not urgent: they run below playback, which may be streaming from the same server.
+        tasks[key] = Task(priority: .utility) { [weak self] in
             do {
                 let record: PodcastDownload
                 if source.kind == .openSubsonic, let remoteID = track.remoteID {

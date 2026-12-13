@@ -602,6 +602,7 @@ final class AppModel {
             }
             player.$state.sink { [weak self] state in
                 guard let self else { return }
+                PlaybackActivity.isActive = state == .playing || state == .buffering
                 // Engine state can publish just before its adoption callback. Keep the old
                 // listening occurrence untouched until the native boundary has been accounted for.
                 if self.player.handoffTiming.map({ $0.requestedUptime == self.accountedHandoffUptime }) ?? true {
@@ -621,7 +622,7 @@ final class AppModel {
                 .sink { [weak self] _ in self?.playbackSuspended = false }.store(in: &eventSubscriptions)
             NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
                 .sink { [weak self] _ in
-                    Task { @MainActor in
+                    Task(priority: .utility) { @MainActor in
                         await self?.podcastDownloads?.start()
                         if self?.registerSystemControls == true { await self?.podcasts.refreshDue() }
                     }
@@ -1646,7 +1647,8 @@ final class AppModel {
         refreshBatchCount = requestedSources.count
         refreshBatchPosition = 0
         isRefreshing = true; isStoppingRefresh = false; refreshProgress = "Connecting…"; scanWarnings = []
-        refreshTask = Task { [weak self] in
+        // Catalog imports, scans and database writes inherit this priority: below playback and the UI.
+        refreshTask = Task(priority: .utility) { [weak self] in
             guard let self else { return }
             defer {
                 if self.unpublishedSourceChanges.keys.contains(where: { self.scopeIncludes(sourceID: $0) }) { self.reloadLibrary() }

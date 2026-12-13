@@ -30,6 +30,14 @@ public struct PlaybackHealthSnapshot: Equatable, Sendable {
     public let playedAudioBuffers: UInt64?
     public let decodedAudio: UInt64?
     public let readBytes: UInt64?
+    /// Decoded audio that VLC discarded because it arrived too late: each one is an audible gap.
+    public let lostAudioBuffers: UInt64?
+
+    public init(position: Double, playedAudioBuffers: UInt64?, decodedAudio: UInt64?, readBytes: UInt64?,
+                lostAudioBuffers: UInt64? = nil) {
+        self.position = position; self.playedAudioBuffers = playedAudioBuffers
+        self.decodedAudio = decodedAudio; self.readBytes = readBytes; self.lostAudioBuffers = lostAudioBuffers
+    }
 }
 
 public struct PlaybackLiveMetadata: Equatable, Sendable {
@@ -240,7 +248,8 @@ public final class VLCPlaybackEngine: NSObject, ObservableObject {
         let statistics = current.backend.media.statistics
         // The watchdog judges progress from the audio actually reached, not from the running cursor.
         return PlaybackHealthSnapshot(position: clockSample, playedAudioBuffers: statistics.playedAudioBuffers,
-                                      decodedAudio: statistics.decodedAudio, readBytes: statistics.readBytes)
+                                      decodedAudio: statistics.decodedAudio, readBytes: statistics.readBytes,
+                                      lostAudioBuffers: statistics.lostAudioBuffers)
     }
 
     private var player: VLCMediaPlayer?

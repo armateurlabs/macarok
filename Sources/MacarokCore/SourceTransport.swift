@@ -157,6 +157,8 @@ public final class SourceTransport: NSObject, URLSessionDelegate, URLSessionTask
     private var downloadSession: URLSession!
     private var downloadDelegate: SourceTransferDelegate!
 
+    public static let maximumDownloadConnectionsPerHost = 2
+
     public init(sourceID: String, configuration: URLSessionConfiguration = .ephemeral,
                 certificateStore: CertificateTrustStore = .shared,
                 certificateApproval: CertificateApproval? = nil) {
@@ -181,7 +183,11 @@ public final class SourceTransport: NSObject, URLSessionDelegate, URLSessionTask
         playbackConfiguration.urlCache = nil
         playbackConfiguration.requestCachePolicy = .reloadIgnoringLocalCacheData
         playbackSession = URLSession(configuration: playbackConfiguration, delegate: playbackDelegate, delegateQueue: playbackQueue)
-        downloadSession = URLSession(configuration: configuration, delegate: downloadDelegate, delegateQueue: downloadQueue)
+        // Offline downloads share the server's uplink with the playing stream: two connections at most.
+        let downloadConfiguration = configuration.copy() as! URLSessionConfiguration
+        downloadConfiguration.httpMaximumConnectionsPerHost = Self.maximumDownloadConnectionsPerHost
+        downloadConfiguration.networkServiceType = .background
+        downloadSession = URLSession(configuration: downloadConfiguration, delegate: downloadDelegate, delegateQueue: downloadQueue)
     }
 
     /// Upcoming audio must not share a serial callback queue with a full current stream.

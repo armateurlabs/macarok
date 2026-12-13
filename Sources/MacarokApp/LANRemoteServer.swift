@@ -18,7 +18,7 @@ final class LANRemoteServer {
     private(set) var lastError: String?
 
     @ObservationIgnored private var listener: NWListener?
-    @ObservationIgnored private let queue = DispatchQueue(label: "com.armateurlabs.Macarok.lan-remote", qos: .userInitiated)
+    @ObservationIgnored private let queue = DispatchQueue(label: "com.armateurlabs.Macarok.lan-remote", qos: .utility)
     @ObservationIgnored weak var attachedModel: AppModel?
 
     var connectionURL: String? {

@@ -237,6 +237,9 @@ final class TimelineSlider: NSSlider {
     private var presentationGeneration: UUID?
     private var presentationSeekRevision: UInt64 = 0
     private var latestMeasuredPosition: Double = 0
+    /// Where the display link last had the thumb painted, in half device pixels.
+    private var paintedStep: Int?
+    private(set) var presentationRedraws = 0
 
     var renderedPosition: Double { (cell as? TimelineSliderCell)?.renderedValue ?? doubleValue }
     var playbackTrackRect: NSRect { (cell as? TimelineSliderCell)?.playbackTrackRect ?? bounds }
@@ -320,8 +323,16 @@ final class TimelineSlider: NSSlider {
     }
 
     func advancePresentation(to time: TimeInterval) {
-        guard let runningClock else { return }
-        (cell as? TimelineSliderCell)?.presentationValue = min(maxValue, max(minValue, runningClock.position(at: time)))
+        guard let runningClock, let cell = cell as? TimelineSliderCell else { return }
+        cell.presentationValue = min(maxValue, max(minValue, runningClock.position(at: time)))
+        // A full slider repaint costs CoreUI measurements; at a display link's 60-120 Hz it was
+        // most of the main thread during playback while the thumb moves a few pixels a second.
+        // Repaint only once the thumb has moved half a device pixel, which keeps the motion smooth.
+        let width = cell.paintedBarWidth ?? bounds.width
+        let step = Int((cell.presentationFraction * width * (window?.backingScaleFactor ?? 2) * 2).rounded())
+        guard step != paintedStep else { return }
+        paintedStep = step
+        presentationRedraws += 1
         needsDisplay = true
     }
 
@@ -335,7 +346,7 @@ final class TimelineSlider: NSSlider {
     /// The thumb is placed for the moment the frame reaches the screen.
     @objc private func displayFrame(_ link: CADisplayLink) { advancePresentation(to: link.targetTimestamp) }
 
-    func stopPresentationUpdates() { displayLink?.invalidate(); displayLink = nil }
+    func stopPresentationUpdates() { displayLink?.invalidate(); displayLink = nil; paintedStep = nil }
 
     func synchronizeInputPresentation() {
         runningClock = nil
@@ -447,9 +458,13 @@ private final class TimelineSliderCell: NSSliderCell {
         return presentationValue ?? doubleValue
     }
 
+    /// The painted bar's width from the last draw, so the display link can skip CoreUI metrics.
+    private(set) var paintedBarWidth: CGFloat?
+
     private var fraction: Double {
         maxValue > minValue ? min(1, max(0, (renderedValue - minValue) / (maxValue - minValue))) : 0
     }
+    var presentationFraction: Double { fraction }
 
     private func paintedBar(inside rect: NSRect) -> NSRect {
         // Match native knob travel: the center has half a tracking-knob's width of end padding.
@@ -490,6 +505,7 @@ private final class TimelineSliderCell: NSSliderCell {
 
     override func drawBar(inside rect: NSRect, flipped: Bool) {
         let bar = paintedBar(inside: rect)
+        paintedBarWidth = bar.width
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         if !chapterStarts.isEmpty {

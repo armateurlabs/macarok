@@ -38,7 +38,6 @@
   leftBuf.fill(128);
   rightBuf.fill(128);
 
-  let sensitivity = 1.0;
   let running = true;
   let visualizer = null;
   let allPresets = {};
@@ -46,6 +45,12 @@
   let currentPresetName = null;
   let pendingPreset = null;
   let rafId = null;
+  // Butterchurn's cost grows with pixels: a full-screen Retina canvas is 15 million of them.
+  // The budget keeps it near 1080p; the host lowers scale and frame rate when playback needs the machine.
+  const MAX_PIXELS = 1920 * 1200;
+  let renderScale = 1.0;
+  let maxFPS = 60;
+  let lastRenderAt = 0;
 
   // Lightweight mock AudioContext: Butterchurn's AudioProcessor creates 3 AnalyserNodes
   // in exact order: mono, left, right, and calls getByteTimeDomainData() on each frame.
@@ -101,8 +106,12 @@
   function resizeCanvas() {
     const canvas = document.getElementById("canvas");
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(64, Math.floor(window.innerWidth * dpr));
-    const h = Math.max(64, Math.floor(window.innerHeight * dpr));
+    let cssW = window.innerWidth, cssH = window.innerHeight;
+    let ratio = dpr * renderScale;
+    const pixels = cssW * cssH * ratio * ratio;
+    if (pixels > MAX_PIXELS) ratio *= Math.sqrt(MAX_PIXELS / pixels);
+    const w = Math.max(64, Math.floor(cssW * ratio));
+    const h = Math.max(64, Math.floor(cssH * ratio));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
@@ -112,8 +121,12 @@
     }
   }
 
-  function renderLoop() {
-    if (running && visualizer) {
+  function renderLoop(now) {
+    // Skip display refreshes beyond the requested rate (also caps 120 Hz displays at 60); the slack
+    // keeps every refresh of a 60 Hz display.
+    const due = !now || (now - lastRenderAt) >= (1000 / maxFPS) - 2;
+    if (running && visualizer && due) {
+      lastRenderAt = now || 0;
       try {
         visualizer.render();
       } catch (e) {
@@ -168,22 +181,13 @@
     const bin = atob(b64);
     const n = bin.length;
     if (n === 0) return;
-    // Upsample or copy into FFT_SIZE (1024) smoothly with sensitivity scaling around 128.
-    const gain = sensitivity;
+    // Upsample or copy into FFT_SIZE (1024). The host already applied the sensitivity to these
+    // samples, so they are copied as they are; scaling again here squared the setting.
     if (n === dst.length) {
-      for (let i = 0; i < n; i++) {
-        const centered = (bin.charCodeAt(i) - 128) * gain;
-        const v = Math.round(128 + centered);
-        dst[i] = v < 0 ? 0 : (v > 255 ? 255 : v);
-      }
+      for (let i = 0; i < n; i++) dst[i] = bin.charCodeAt(i);
     } else {
       const ratio = n / dst.length;
-      for (let i = 0; i < dst.length; i++) {
-        const srcIdx = Math.min(n - 1, Math.floor(i * ratio));
-        const centered = (bin.charCodeAt(srcIdx) - 128) * gain;
-        const v = Math.round(128 + centered);
-        dst[i] = v < 0 ? 0 : (v > 255 ? 255 : v);
-      }
+      for (let i = 0; i < dst.length; i++) dst[i] = bin.charCodeAt(Math.min(n - 1, Math.floor(i * ratio)));
     }
   }
 
@@ -211,9 +215,11 @@
         try { visualizer.launchSongTitleAnim(String(text)); } catch (_) {}
       }
     },
-    setSensitivity: function(value) {
-      if (typeof value === "number" && isFinite(value)) {
-        sensitivity = Math.max(0.2, Math.min(3.0, value));
+    setPerformance: function(fps, scale) {
+      if (typeof fps === "number" && isFinite(fps)) maxFPS = Math.max(10, Math.min(60, fps));
+      if (typeof scale === "number" && isFinite(scale)) {
+        const next = Math.max(0.25, Math.min(1, scale));
+        if (next !== renderScale) { renderScale = next; resizeCanvas(); }
       }
     },
     setRunning: function(flag) {

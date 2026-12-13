@@ -89,7 +89,7 @@ extension AppModel {
         if source.kind == .local, let audioURL = original.url {
             _ = await accessFolder(source)
             let fileEdits = properties
-            let fileResult = try await Task.detached(priority: .userInitiated) { () throws -> (usesCUEAlbumFolder: Bool, writtenURLs: [URL]) in
+            let fileResult = try await Task.detached(priority: .utility) { () throws -> (usesCUEAlbumFolder: Bool, writtenURLs: [URL]) in
                 var written: [URL] = []
                 if original.isCUETrack, let number = original.trackNumber {
                     let shared = fileEdits.filter { ["ALBUM", "ALBUMARTIST", "DATE", "GENRE", "MUSICBRAINZ_ALBUMID"].contains($0.key) }
@@ -184,7 +184,7 @@ extension AppModel {
 
     func saveAlbumArtwork(data: Data, for track: TrackRecord, embedInFiles: Bool, saveSidecar: Bool) async throws {
         guard store != nil, let source = sources.first(where: { $0.id == track.sourceID }) else { throw AppFailure.invalidArtwork }
-        let jpeg = try await Task.detached(priority: .userInitiated) { () throws -> Data? in
+        let jpeg = try await Task.detached(priority: .utility) { () throws -> Data? in
             guard let image = NSImage(data: data) else { throw AppFailure.invalidArtwork }
             guard saveSidecar else { return nil }
             guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
@@ -200,7 +200,7 @@ extension AppModel {
         if source.kind == .local { _ = await accessFolder(source) }
         var writtenURLs: [URL] = []
         if source.kind == .local && (embedInFiles || saveSidecar) {
-            writtenURLs = try await Task.detached(priority: .userInitiated) { () throws -> [URL] in
+            writtenURLs = try await Task.detached(priority: .utility) { () throws -> [URL] in
                 var written: [URL] = []
                 let audioURLs = Array(Set(targets.compactMap(\.url))).filter(\.isFileURL)
                 if embedInFiles {

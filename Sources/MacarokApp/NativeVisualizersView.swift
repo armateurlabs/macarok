@@ -10,14 +10,14 @@ struct NativeVisualizersView: View {
     let track: TrackRecord?
     let model: AppModel
 
-    @State private var peakCaps = [Float](repeating: 0, count: 64)
-    @State private var peakVelocities = [Float](repeating: 0, count: 64)
+    /// A reference, so advancing the caps does not invalidate the view a second time per frame.
+    @State private var peakHold = SpectrumPeakHold()
 
     var body: some View {
         ZStack {
             switch style {
             case .winampSpectrum:
-                winampSpectrumCanvas
+                winampSpectrumCanvas(peakCaps: peakHold.advance(spectrum: frame.spectrum, time: time))
             case .phosphorOscilloscope:
                 phosphorOscilloscopeCanvas
             case .albumCoverHalo:
@@ -34,41 +34,70 @@ struct NativeVisualizersView: View {
                 auroraPlasmaCanvas
             }
         }
-        .onChange(of: time) { _, _ in
-            if style == .winampSpectrum {
-                updatePeakCaps()
-            }
-        }
-    }
-
-    private func updatePeakCaps() {
-        let count = min(64, frame.spectrum.count)
-        for i in 0..<count {
-            let val = frame.spectrum[i]
-            if val >= peakCaps[i] {
-                peakCaps[i] = val
-                peakVelocities[i] = 0
-            } else {
-                peakVelocities[i] += 0.0018
-                peakCaps[i] = max(0, peakCaps[i] - peakVelocities[i])
-            }
-        }
     }
 
     // MARK: - 1. Winamp Classic Spectrum (64 LED bars + falling peak caps)
 
-    private var winampSpectrumCanvas: some View {
+    private func winampSpectrumCanvas(peakCaps: [Float]) -> some View {
         Canvas { ctx, size in
+            let signpost = VisualizerSignposts.signposter.beginInterval("Canvas", "\(style.rawValue)")
+            defer { VisualizerSignposts.signposter.endInterval("Canvas", signpost) }
             // Deep CRT backdrop with subtle grid
-            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
+            let backdrop = GraphicsContext.Shading.linearGradient(
                 Gradient(colors: [Color(red: 0.03, green: 0.04, blue: 0.07), Color(red: 0.01, green: 0.015, blue: 0.03)]),
-                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)
-            ))
+                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height))
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: backdrop)
 
             let padX = max(16.0, size.width * 0.04)
             let padY = max(24.0, size.height * 0.1)
             let plotW = max(1, size.width - padX * 2)
             let plotH = max(1, size.height - padY * 2)
+
+            let bands = 48
+            let spacing = max(2.0, plotW * 0.005)
+            let barW = max(2.0, (plotW - spacing * CGFloat(bands - 1)) / CGFloat(bands))
+            let ledH: CGFloat = max(3.0, min(6.0, plotH / 38.0))
+            let ledGap: CGFloat = 2.0
+            let pitch = ledH + ledGap
+            let maxLeds = max(1, Int(plotH / pitch))
+            let base = padY + plotH
+            // LED index where amber, then red, start (same thresholds as one colour per LED).
+            let amberStart = (0..<maxLeds).first { CGFloat($0) / CGFloat(maxLeds) > 0.52 } ?? maxLeds
+            let redStart = (0..<maxLeds).first { CGFloat($0) / CGFloat(maxLeds) > 0.80 } ?? maxLeds
+
+            // Each band is at most three solid segments; the gaps between LEDs are then cut by
+            // filling the gap rows with the backdrop. ~200 rectangles a frame instead of ~1,500.
+            var green = Path(), amber = Path(), red = Path(), caps = Path()
+            func segment(_ path: inout Path, x: CGFloat, from low: Int, to high: Int) {
+                guard high > low else { return }
+                path.addRect(CGRect(x: x, y: base - CGFloat(high) * pitch, width: barW, height: CGFloat(high - low) * pitch - ledGap))
+            }
+            for i in 0..<bands {
+                let specIdx = min(frame.spectrum.count - 1, Int(Double(i) / Double(bands) * Double(frame.spectrum.count)))
+                let level = CGFloat(frame.spectrum[specIdx])
+                let capLevel = specIdx < peakCaps.count ? CGFloat(peakCaps[specIdx]) : 0
+                let litLeds = Int((level * CGFloat(maxLeds)).rounded())
+                let x = padX + CGFloat(i) * (barW + spacing)
+                segment(&green, x: x, from: 0, to: min(litLeds, amberStart))
+                segment(&amber, x: x, from: amberStart, to: min(litLeds, redStart))
+                segment(&red, x: x, from: redStart, to: litLeds)
+
+                // Bright white/cyan falling peak hold cap
+                if capLevel > 0.015 {
+                    let capY = padY + plotH - capLevel * plotH - ledH
+                    let capRect = CGRect(x: x, y: max(padY, capY), width: barW, height: max(2.5, ledH * 0.8))
+                    caps.addRoundedRect(in: capRect, cornerSize: CGSize(width: 1, height: 1))
+                }
+            }
+            ctx.fill(green, with: .color(Color(red: 0.14, green: 0.92, blue: 0.45)))
+            ctx.fill(amber, with: .color(Color(red: 1.0, green: 0.80, blue: 0.15)))
+            ctx.fill(red, with: .color(Color(red: 1.0, green: 0.22, blue: 0.24)))
+            var gaps = Path()
+            // Segments already end one gap short, so zone boundaries need no extra row.
+            for led in stride(from: 1, to: maxLeds, by: 1) where led != amberStart && led != redStart {
+                gaps.addRect(CGRect(x: padX, y: base - CGFloat(led) * pitch - ledGap, width: plotW, height: ledGap))
+            }
+            ctx.fill(gaps, with: backdrop)
 
             // Faint horizontal dB lines
             for step in 0...4 {
@@ -78,42 +107,7 @@ struct NativeVisualizersView: View {
                 line.addLine(to: CGPoint(x: padX + plotW, y: y))
                 ctx.stroke(line, with: .color(.white.opacity(0.06)), lineWidth: 1)
             }
-
-            let bands = 48
-            let spacing = max(2.0, plotW * 0.005)
-            let barW = max(2.0, (plotW - spacing * CGFloat(bands - 1)) / CGFloat(bands))
-            let ledH: CGFloat = max(3.0, min(6.0, plotH / 38.0))
-            let ledGap: CGFloat = 2.0
-            let maxLeds = max(1, Int(plotH / (ledH + ledGap)))
-
-            for i in 0..<bands {
-                let specIdx = min(frame.spectrum.count - 1, Int(Double(i) / Double(bands) * Double(frame.spectrum.count)))
-                let level = CGFloat(frame.spectrum[specIdx])
-                let capLevel = CGFloat(peakCaps[specIdx])
-                let litLeds = Int((level * CGFloat(maxLeds)).rounded())
-                let x = padX + CGFloat(i) * (barW + spacing)
-
-                for led in 0..<litLeds {
-                    let frac = CGFloat(led) / CGFloat(maxLeds)
-                    let y = padY + plotH - CGFloat(led + 1) * (ledH + ledGap)
-                    let color: Color = if frac > 0.80 {
-                        Color(red: 1.0, green: 0.22, blue: 0.24)
-                    } else if frac > 0.52 {
-                        Color(red: 1.0, green: 0.80, blue: 0.15)
-                    } else {
-                        Color(red: 0.14, green: 0.92, blue: 0.45)
-                    }
-                    let rect = CGRect(x: x, y: y, width: barW, height: ledH)
-                    ctx.fill(Path(roundedRect: rect, cornerRadius: 1.2), with: .color(color))
-                }
-
-                // Bright white/cyan falling peak hold cap
-                if capLevel > 0.015 {
-                    let capY = padY + plotH - capLevel * plotH - ledH
-                    let capRect = CGRect(x: x, y: max(padY, capY), width: barW, height: max(2.5, ledH * 0.8))
-                    ctx.fill(Path(roundedRect: capRect, cornerRadius: 1), with: .color(Color(red: 0.85, green: 0.98, blue: 1.0)))
-                }
-            }
+            ctx.fill(caps, with: .color(Color(red: 0.85, green: 0.98, blue: 1.0)))
         }
     }
 
@@ -121,6 +115,8 @@ struct NativeVisualizersView: View {
 
     private var phosphorOscilloscopeCanvas: some View {
         Canvas { ctx, size in
+            let signpost = VisualizerSignposts.signposter.beginInterval("Canvas", "\(style.rawValue)")
+            defer { VisualizerSignposts.signposter.endInterval("Canvas", signpost) }
             ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .radialGradient(
                 Gradient(colors: [Color(red: 0.02, green: 0.09, blue: 0.07), Color(red: 0.005, green: 0.02, blue: 0.02)]),
                 center: CGPoint(x: size.width / 2, y: size.height / 2),
@@ -179,6 +175,8 @@ struct NativeVisualizersView: View {
 
             ZStack {
                 Canvas { ctx, size in
+                    let signpost = VisualizerSignposts.signposter.beginInterval("Canvas", "\(style.rawValue)")
+                    defer { VisualizerSignposts.signposter.endInterval("Canvas", signpost) }
                     let center = CGPoint(x: size.width / 2, y: size.height / 2)
                     let baseR = coverSize * 0.58 * pulse
                     let maxBar = min(size.width, size.height) * 0.24
@@ -243,6 +241,8 @@ struct NativeVisualizersView: View {
 
     private var analogVUMetersCanvas: some View {
         Canvas { ctx, size in
+            let signpost = VisualizerSignposts.signposter.beginInterval("Canvas", "\(style.rawValue)")
+            defer { VisualizerSignposts.signposter.endInterval("Canvas", signpost) }
             ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
                 Gradient(colors: [Color(red: 0.09, green: 0.08, blue: 0.07), Color(red: 0.04, green: 0.035, blue: 0.03)]),
                 startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)
@@ -323,7 +323,8 @@ struct NativeVisualizersView: View {
         }
 
         // Labels
-        ctx.draw(Text("VU").font(.system(size: max(14, faceRect.height * 0.14), weight: .bold, design: .serif)).foregroundColor(.black.opacity(0.72)),
+        // Verbatim: a localized key re-reads the strings table on every frame (~75% of this meter).
+        ctx.draw(Text(verbatim: "VU").font(.system(size: max(14, faceRect.height * 0.14), weight: .bold, design: .serif)).foregroundColor(.black.opacity(0.72)),
                  at: CGPoint(x: faceRect.midX, y: faceRect.midY + faceRect.height * 0.12))
         ctx.draw(Text(channel).font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundColor(.black.opacity(0.55)),
                  at: CGPoint(x: faceRect.minX + 28, y: faceRect.maxY - 14))
@@ -353,6 +354,8 @@ struct NativeVisualizersView: View {
 
     private var synthwaveHorizonCanvas: some View {
         Canvas { ctx, size in
+            let signpost = VisualizerSignposts.signposter.beginInterval("Canvas", "\(style.rawValue)")
+            defer { VisualizerSignposts.signposter.endInterval("Canvas", signpost) }
             let horizonY = size.height * 0.56
 
             // Sky gradient
@@ -436,6 +439,8 @@ struct NativeVisualizersView: View {
 
     private var radialMirrorWavesCanvas: some View {
         Canvas { ctx, size in
+            let signpost = VisualizerSignposts.signposter.beginInterval("Canvas", "\(style.rawValue)")
+            defer { VisualizerSignposts.signposter.endInterval("Canvas", signpost) }
             ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.02, green: 0.02, blue: 0.05)))
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let minDim = min(size.width, size.height)
@@ -470,6 +475,8 @@ struct NativeVisualizersView: View {
 
     private var starfieldWarpCanvas: some View {
         Canvas { ctx, size in
+            let signpost = VisualizerSignposts.signposter.beginInterval("Canvas", "\(style.rawValue)")
+            defer { VisualizerSignposts.signposter.endInterval("Canvas", signpost) }
             ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .radialGradient(
                 Gradient(colors: [Color(red: 0.04, green: 0.05, blue: 0.14), Color(red: 0.005, green: 0.005, blue: 0.02)]),
                 center: CGPoint(x: size.width / 2, y: size.height / 2),
@@ -518,6 +525,8 @@ struct NativeVisualizersView: View {
 
     private var auroraPlasmaCanvas: some View {
         Canvas { ctx, size in
+            let signpost = VisualizerSignposts.signposter.beginInterval("Canvas", "\(style.rawValue)")
+            defer { VisualizerSignposts.signposter.endInterval("Canvas", signpost) }
             ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
                 Gradient(colors: [Color(red: 0.01, green: 0.02, blue: 0.08), Color(red: 0.02, green: 0.06, blue: 0.11)]),
                 startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)
@@ -562,5 +571,31 @@ struct NativeVisualizersView: View {
                 ))
             }
         }
+    }
+}
+
+/// Winamp-style falling peak caps. Advances once per new time value, scaled to the elapsed time,
+/// so the caps fall at the same speed whatever frame rate the visualizer runs at.
+final class SpectrumPeakHold {
+    private(set) var caps = [Float](repeating: 0, count: 64)
+    private var velocities = [Float](repeating: 0, count: 64)
+    private var lastTime: TimeInterval?
+
+    func advance(spectrum: [Float], time: TimeInterval) -> [Float] {
+        guard time != lastTime else { return caps }
+        let steps = Float(lastTime.map { min(6, max(0, (time - $0) * 60)) } ?? 1)
+        lastTime = time
+        let count = min(caps.count, spectrum.count)
+        for i in 0..<count {
+            let value = spectrum[i]
+            if value >= caps[i] {
+                caps[i] = value
+                velocities[i] = 0
+            } else {
+                velocities[i] += 0.0018 * steps
+                caps[i] = max(0, caps[i] - velocities[i] * steps)
+            }
+        }
+        return caps
     }
 }

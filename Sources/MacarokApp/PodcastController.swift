@@ -207,7 +207,8 @@ final class PodcastController {
 
     func startAutomaticRefresh() {
         refreshLoop?.cancel()
-        refreshLoop = Task { [weak self] in
+        // Feed refreshes and their database writes stay below playback and the UI.
+        refreshLoop = Task(priority: .utility) { [weak self] in
             while !Task.isCancelled {
                 await self?.refreshDue()
                 try? await Task.sleep(for: Self.refreshCheckInterval)

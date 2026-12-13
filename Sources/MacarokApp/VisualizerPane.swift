@@ -107,7 +107,7 @@ struct VisualizerPane: View {
             .popover(isPresented: $showsPresetBrowser, arrowEdge: .bottom) {
                 presetBrowserPopover
             }
-            .help("Browse all \(vis.allPresets.count) presets (8 Native + \(vis.milkdropPresetNames.count) MilkDrop)")
+            .help("Browse all \(vis.presetCount) presets (8 Native + \(vis.milkdropPresetNames.count) MilkDrop)")
 
             // Favorite toggle
             let fav = vis.isFavorite(activePreset.id, in: settings)
@@ -172,7 +172,7 @@ struct VisualizerPane: View {
     @ViewBuilder
     private var audioTapStatusPill: some View {
         switch vis.tapStatus {
-        case .active where vis.frame.isLiveAudio:
+        case .active where vis.isLiveAudio:
             HStack(spacing: 4) {
                 Circle().fill(Color.green).frame(width: 6, height: 6)
                 Text("Live Tap")
@@ -216,8 +216,7 @@ struct VisualizerPane: View {
                     presetName: mdName,
                     loadRequestID: vis.milkdropLoadRequestID,
                     blendSeconds: settings.blendSeconds,
-                    sensitivity: settings.sensitivity,
-                    frame: vis.frame,
+                    controller: vis,
                     songTitleSplash: vis.pendingSongTitleSplash,
                     onReady: { presets in vis.milkdropDidBecomeReady(presets: presets) },
                     onError: { err in vis.milkdropDidFail(message: err) }
@@ -246,10 +245,9 @@ struct VisualizerPane: View {
                     .background(Color.black.opacity(0.85))
                 }
             } else {
-                NativeVisualizersView(
+                NativeVisualizerStage(
+                    vis: vis,
                     style: activePreset.nativeStyle ?? .winampSpectrum,
-                    frame: vis.frame,
-                    time: vis.elapsedTime,
                     track: model.currentTrack,
                     model: model
                 )
@@ -619,7 +617,7 @@ struct VisualizerPane: View {
 
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(vis.tapStatus.isLive && vis.frame.isLiveAudio ? Color.green : Color.orange)
+                            .fill(vis.tapStatus.isLive && vis.isLiveAudio ? Color.green : Color.orange)
                             .frame(width: 7, height: 7)
                         Text("Core Audio Tap: \(vis.tapStatus.shortLabel)")
                             .font(.system(size: 11))
@@ -643,5 +641,18 @@ struct VisualizerPane: View {
         }
         .font(.system(size: 12))
         .frame(width: 310, height: 390)
+    }
+}
+
+/// The only native view that reads the per-frame state, so each frame redraws the canvas alone
+/// instead of the whole pane with its controls and popovers.
+private struct NativeVisualizerStage: View {
+    let vis: VisualizerController
+    let style: NativeVisualizerStyle
+    let track: TrackRecord?
+    let model: AppModel
+
+    var body: some View {
+        NativeVisualizersView(style: style, frame: vis.frame, time: vis.elapsedTime, track: track, model: model)
     }
 }

@@ -63,7 +63,8 @@ public struct ChromaprintClient: Sendable {
         let runner = FingerprintProcess()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
+                // Decoding two minutes of audio competes with playback for CPU and disk, so it runs below it.
+                DispatchQueue.global(qos: .utility).async {
                     do { continuation.resume(returning: try runner.run(executable: executableURL, audio: url)) }
                     catch { continuation.resume(throwing: error) }
                 }
@@ -97,6 +98,7 @@ private final class FingerprintProcess: @unchecked Sendable {
         task.standardInput = FileHandle.nullDevice
         task.standardOutput = output
         task.standardError = FileHandle.nullDevice
+        task.qualityOfService = .utility
         let ended = DispatchSemaphore(value: 0)
         task.terminationHandler = { _ in ended.signal() }
         lock.lock()

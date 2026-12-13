@@ -326,9 +326,11 @@ final class AIVoiceInputController: NSObject {
             ])
         }
         let langCode = (language == "auto" || language.isEmpty) ? "auto" : String(language.prefix(2))
-        return try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .utility) {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: executable)
+            // Local Whisper saturates every core; at utility QoS the decoder threads of playback keep priority.
+            proc.qualityOfService = .utility
             if executable.hasSuffix("whisper") && !executable.contains("cpp") {
                 proc.arguments = [fileURL.path, "--language", langCode == "auto" ? "" : langCode, "--output_format", "txt"]
                     .filter { !$0.isEmpty }

@@ -148,6 +148,23 @@ final class AudioIdentificationTests: XCTestCase {
         }
     }
 
+    func testFingerprintHelperRunsBelowPlaybackPriority() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MacarokFingerprintPriority-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let audio = directory.appendingPathComponent("input.wav")
+        try Data().write(to: audio)
+        let helper = directory.appendingPathComponent("priority")
+        // The fingerprint carries the helper's own scheduling priority as reported by ps.
+        let script = "#!/bin/sh\npri=$(ps -o pri= -p $$ | tr -d ' ')\nprintf '{\"duration\":16,\"fingerprint\":\"P%s\"}\\n' \"$pri\"\n"
+        try Data(script.utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let result = try await ChromaprintClient(executableURL: helper).fingerprint(url: audio)
+        let priority = try XCTUnwrap(Int(result.fingerprint.dropFirst()))
+        XCTAssertLessThanOrEqual(priority, 20, "fpcalc must run at utility QoS or lower, below playback and the UI.")
+    }
+
     func testCUEIdentificationNeverFingerprintsWholeAlbum() async {
         do {
             _ = try await ChromaprintClient(executableURL: nil).fingerprint(url: URL(fileURLWithPath: "/unused/album.flac"), isCUETrack: true)

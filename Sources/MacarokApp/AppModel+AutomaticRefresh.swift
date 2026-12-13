@@ -10,7 +10,7 @@ extension AppModel {
     /// Folder watchers already follow local changes while the app runs.
     func startAutomaticSourceRefresh() {
         automaticRefreshTask?.cancel()
-        automaticRefreshTask = Task { [weak self] in
+        automaticRefreshTask = Task(priority: .utility) { [weak self] in
             try? await Task.sleep(for: Self.automaticRefreshDelay)
             var includeLocal = true
             while !Task.isCancelled {

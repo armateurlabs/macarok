@@ -102,27 +102,8 @@ struct FloatingMiniPlayerView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             // Real-time 28-bar subtle mini-spectrum glowing along the bottom edge
-            Canvas { ctx, size in
-                let spectrum = model.visualizer.frame.spectrum
-                let barCount = 28
-                let gap: CGFloat = 2
-                let barW = max(2, (size.width - gap * CGFloat(barCount - 1)) / CGFloat(barCount))
-                let maxH = size.height * 0.42
-
-                for i in 0..<barCount {
-                    let idx = min(spectrum.count - 1, i * spectrum.count / barCount)
-                    let level = CGFloat(spectrum[idx])
-                    let h = max(2, level * maxH)
-                    let x = CGFloat(i) * (barW + gap)
-                    let rect = CGRect(x: x, y: size.height - h, width: barW, height: h)
-                    let hue = 0.56 + Double(i) / Double(barCount) * 0.24
-                    ctx.fill(
-                        Path(roundedRect: rect, cornerRadius: 1.5),
-                        with: .color(Color(hue: hue, saturation: 0.72, brightness: 0.95).opacity(0.22 + Double(level) * 0.28))
-                    )
-                }
-            }
-            .allowsHitTesting(false)
+            MiniSpectrumView(visualizer: model.visualizer)
+                .allowsHitTesting(false)
 
             VStack(spacing: 7) {
                 HStack(spacing: 10) {
@@ -270,5 +251,33 @@ struct FloatingMiniPlayerView: View {
         }
         guard let track = model.currentTrack else { return "Select a track in Macarok" }
         return [track.artist, track.album].filter { !$0.isEmpty }.joined(separator: " — ")
+    }
+}
+
+/// Reads the per-frame spectrum in its own body, so a frame redraws these bars and not the player.
+private struct MiniSpectrumView: View {
+    let visualizer: VisualizerController
+
+    var body: some View {
+        let spectrum = visualizer.frame.spectrum
+        Canvas { ctx, size in
+            let barCount = 28
+            let gap: CGFloat = 2
+            let barW = max(2, (size.width - gap * CGFloat(barCount - 1)) / CGFloat(barCount))
+            let maxH = size.height * 0.42
+
+            for i in 0..<barCount {
+                let idx = min(spectrum.count - 1, i * spectrum.count / barCount)
+                let level = CGFloat(spectrum[idx])
+                let h = max(2, level * maxH)
+                let x = CGFloat(i) * (barW + gap)
+                let rect = CGRect(x: x, y: size.height - h, width: barW, height: h)
+                let hue = 0.56 + Double(i) / Double(barCount) * 0.24
+                ctx.fill(
+                    Path(roundedRect: rect, cornerRadius: 1.5),
+                    with: .color(Color(hue: hue, saturation: 0.72, brightness: 0.95).opacity(0.22 + Double(level) * 0.28))
+                )
+            }
+        }
     }
 }

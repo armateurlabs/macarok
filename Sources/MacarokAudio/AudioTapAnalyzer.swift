@@ -65,6 +65,11 @@ public struct AudioVisualizationFrame: Sendable {
         self.isLiveAudio = isLiveAudio
     }
 
+    /// True once every band, peak and beat has decayed below what any visualizer can draw.
+    public var isSilent: Bool {
+        rms < 0.001 && peakLeft < 0.002 && peakRight < 0.002 && beat < 0.002 && !spectrum.contains { $0 >= 0.002 }
+    }
+
     public static let silent = AudioVisualizationFrame(
         spectrum: Array(repeating: 0, count: 64),
         leftWaveform: Array(repeating: 0, count: 512),

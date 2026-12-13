@@ -6,6 +6,8 @@ public struct PlaybackEventLog: Sendable {
     public enum Kind: String, Codable, Sendable {
         case occurrenceStarted, phaseChanged, installation, upcomingPrepared, upcomingCancelled, nativeHandoff
         case seek, seekUnavailable, underrun, completed, failed, watchdog, monitoringUnavailable
+        /// VLC dropped decoded audio because it was not ready in time: an audible gap.
+        case audioBuffersLost
         public var title: String {
             switch self {
             case .occurrenceStarted: "Playback requested"
@@ -21,9 +23,10 @@ public struct PlaybackEventLog: Sendable {
             case .failed: "Playback failed"
             case .watchdog: "Playback watchdog"
             case .monitoringUnavailable: "Progress signal unavailable"
+            case .audioBuffersLost: "Audio buffers lost"
             }
         }
-        public var isWarning: Bool { self == .underrun || self == .watchdog || self == .monitoringUnavailable }
+        public var isWarning: Bool { self == .underrun || self == .watchdog || self == .monitoringUnavailable || self == .audioBuffersLost }
     }
     public enum MediaKind: String, Codable, Sendable {
         case localFile, remoteMusic, podcast, radio, unknown
@@ -41,6 +44,7 @@ public struct PlaybackEventLog: Sendable {
         public let position: Double?
         public let duration: Double?
         public let playedAudioBuffers: UInt64?
+        public let lostAudioBuffers: UInt64?
         public let decodedAudio: UInt64?
         public let readBytes: UInt64?
         public let bufferedBytes: Int?
@@ -58,7 +62,8 @@ public struct PlaybackEventLog: Sendable {
                     bufferCapacityBytes: Int? = nil, underrunCount: Int? = nil, readerWaitSeconds: Double? = nil,
                     installationCount: Int? = nil, installationSeconds: Double? = nil,
                     transitionSeconds: Double? = nil, secondsWithoutProgress: Double? = nil,
-                    reason: PlaybackWatchdog.Reason? = nil, transportIsAdvancing: Bool? = nil) {
+                    reason: PlaybackWatchdog.Reason? = nil, transportIsAdvancing: Bool? = nil,
+                    lostAudioBuffers: UInt64? = nil) {
             self.position = Self.finite(position); self.duration = Self.finite(duration)
             self.playedAudioBuffers = playedAudioBuffers; self.decodedAudio = decodedAudio; self.readBytes = readBytes
             self.bufferedBytes = bufferedBytes.map { max(0, $0) }; self.bufferCapacityBytes = bufferCapacityBytes.map { max(0, $0) }
@@ -66,6 +71,7 @@ public struct PlaybackEventLog: Sendable {
             self.installationCount = installationCount.map { max(0, $0) }; self.installationSeconds = Self.finite(installationSeconds)
             self.transitionSeconds = Self.finite(transitionSeconds); self.secondsWithoutProgress = Self.finite(secondsWithoutProgress)
             self.reason = reason; self.transportIsAdvancing = transportIsAdvancing
+            self.lostAudioBuffers = lostAudioBuffers
         }
         private static func finite(_ value: Double?) -> Double? { value.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }
         public var summary: String {
@@ -75,6 +81,7 @@ public struct PlaybackEventLog: Sendable {
             if let secondsWithoutProgress { fields.append(String(format: "no progress %.1f s", secondsWithoutProgress)) }
             if let bufferedBytes { fields.append("buffer \(bufferedBytes) B") }
             if let underrunCount { fields.append("waits \(underrunCount)") }
+            if let lostAudioBuffers, lostAudioBuffers > 0 { fields.append("lost audio \(lostAudioBuffers)") }
             if let installationSeconds { fields.append(String(format: "install %.3f s", installationSeconds)) }
             if let transitionSeconds { fields.append(String(format: "transition %.3f s", transitionSeconds)) }
             return fields.joined(separator: " · ")

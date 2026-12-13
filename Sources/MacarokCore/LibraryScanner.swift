@@ -223,6 +223,7 @@ public struct LibraryScanner: Sendable {
         var updatedCache: [LocalScanFileCacheEntry] = cueCacheEntries
         var filesRead = 0
         var lastProgressAt = -Double.infinity
+        var pacedReads = 0
         var artworkCache: [String: String?] = [:]
         var coveredFiles = Set<String>()
         var tracks: [TrackRecord] = []
@@ -245,6 +246,7 @@ public struct LibraryScanner: Sendable {
             }
             var value: AudioFileMetadata
             var readSucceeded = false
+            PlaybackActivity.pace(&pacedReads)
             do { filesRead += 1; value = try metadataReader(file); readSucceeded = true }
             catch {
                 warnings.append("\(file.lastPathComponent): metadata could not be read (\(error.localizedDescription)).")

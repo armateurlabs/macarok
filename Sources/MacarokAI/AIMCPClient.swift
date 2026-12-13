@@ -259,10 +259,11 @@ public final class AIMCPClient: @unchecked Sendable {
         }
         let inputString = payloadLines.joined()
 
-        return try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .utility) {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = args
+            process.qualityOfService = .utility
             var env = ProcessInfo.processInfo.environment
             env["PATH"] = ShellPathResolver.resolvedPATH(environment: env)
             process.environment = env
