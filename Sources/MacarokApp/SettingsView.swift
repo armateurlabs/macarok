@@ -289,18 +289,20 @@ struct SettingsView: View {
                         Button("Scan Library on Server") { model.scanServerLibrary([source]) }
                             .disabled(model.serverScan != nil || model.isRefreshing)
                             .help("Asks the server to look for new files, then refreshes this source. Requires an administrator account.")
+                        Button("Full Scan on Server") { model.scanServerLibrary([source], fullScan: true) }
+                            .disabled(model.serverScan != nil || model.isRefreshing)
+                            .help("Re-reads every file on the server, then refreshes this source. This can take much longer. Requires an administrator account.")
                     }
                     Spacer()
-                    if let url = source.url, let host = url.host, url.scheme?.lowercased() == "https" {
-                        let fingerprint = CertificateTrustStore.shared.trustedFingerprint(sourceID: source.id, host: host, port: url.port ?? 443)
-                        if fingerprint != nil {
-                            Button("Forget Certificate Trust") {
-                                CertificateTrustStore.shared.revoke(sourceID: source.id, host: host, port: url.port ?? 443)
-                                trustVersion += 1
-                            }.help("The server will ask for trust on its next new connection.")
-                        } else { Label("macOS certificate validation", systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary) }
+                    if let url = source.url, let host = url.host, url.scheme?.lowercased() == "https",
+                       CertificateTrustStore.shared.trustedFingerprint(sourceID: source.id, host: host, port: url.port ?? 443) != nil {
+                        Button("Forget Certificate Trust") {
+                            CertificateTrustStore.shared.revoke(sourceID: source.id, host: host, port: url.port ?? 443)
+                            trustVersion += 1
+                        }.help("The server will ask for trust on its next new connection.")
                     }
                 }
+                .padding(.leading, 37) // Align with the text, past the icon (25) and its spacing (12).
             }
         }
     }
